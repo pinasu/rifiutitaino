@@ -17,6 +17,10 @@ from .messages import (
 from .utils import adesso, chiave_domani
 from .web import get_cached
 
+# chat_id -> asyncio.Lock: i messaggi ravvicinati di una chat (es. un album di foto) arrivano come
+# update elaborati in parallelo; senza lock ognuno lascerebbe in chat il proprio promemoria
+_hint_locks = {}
+
 
 async def send_trash_exposure(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = update.effective_chat.id
@@ -49,27 +53,28 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """
     chat_id = update.effective_chat.id
 
-    if storage.add_chat_id(chat_id):
-        testo = MSG_HINT_NUOVO
-        logger.info(f"Aggiunto nuovo sottoscrittore da messaggio: {chat_id}")
-    else:
-        testo = MSG_HINT
+    async with _hint_locks.setdefault(chat_id, asyncio.Lock()):
+        if storage.add_chat_id(chat_id):
+            testo = MSG_HINT_NUOVO
+            logger.info(f"Aggiunto nuovo sottoscrittore da messaggio: {chat_id}")
+        else:
+            testo = MSG_HINT
 
-    # Le tre chiamate sono indipendenti: partono insieme, così l'utente aspetta un solo giro di rete
-    chiamate = [
-        delete_quietly(update.effective_message.delete(), f"Impossibile cancellare il messaggio di {chat_id}"),
-        context.bot.send_message(chat_id=chat_id, text=testo, parse_mode="Markdown", reply_markup=COMMANDS_KEYBOARD)
-    ]
-    # Tiene in chat un solo promemoria: cancella quello inviato in precedenza
-    hint_id = context.chat_data.pop("hint_message_id", None)
-    if hint_id:
-        chiamate.append(delete_quietly(
-            context.bot.delete_message(chat_id=chat_id, message_id=hint_id),
-            f"Impossibile cancellare il promemoria precedente in {chat_id}"
-        ))
+        # Le tre chiamate sono indipendenti: partono insieme, così l'utente aspetta un solo giro di rete
+        chiamate = [
+            delete_quietly(update.effective_message.delete(), f"Impossibile cancellare il messaggio di {chat_id}"),
+            context.bot.send_message(chat_id=chat_id, text=testo, parse_mode="Markdown", reply_markup=COMMANDS_KEYBOARD)
+        ]
+        # Tiene in chat un solo promemoria: cancella quello inviato in precedenza
+        hint_id = context.chat_data.pop("hint_message_id", None)
+        if hint_id:
+            chiamate.append(delete_quietly(
+                context.bot.delete_message(chat_id=chat_id, message_id=hint_id),
+                f"Impossibile cancellare il promemoria precedente in {chat_id}"
+            ))
 
-    _, hint, *_ = await asyncio.gather(*chiamate)
-    context.chat_data["hint_message_id"] = hint.message_id
+        _, hint, *_ = await asyncio.gather(*chiamate)
+        context.chat_data["hint_message_id"] = hint.message_id
 
 
 async def delete_quietly(cancellazione, messaggio_errore):

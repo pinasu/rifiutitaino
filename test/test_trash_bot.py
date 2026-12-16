@@ -177,6 +177,7 @@ class TestTrashBot(unittest.IsolatedAsyncioTestCase):
         web._page_cache.clear()
         web._page_cache_locks.clear()
         web._aggiornamenti.clear()
+        handlers._hint_locks.clear()
         web.RETRY_DELAY = 0
         # Nessun test usa la rete per sbaglio (per esempio un aggiornamento in background che
         # parte dopo la fine di un patch): senza un patch esplicito il download fallisce
@@ -413,6 +414,22 @@ class TestTrashBot(unittest.IsolatedAsyncioTestCase):
         # In sequenza servirebbero 3 × 0,2 s; in parallelo circa 0,2 s
         self.assertLess(durata, 2 * latenza)
         self.assertEqual(self.context.chat_data["hint_message_id"], 100)
+
+    async def test_handle_message_keeps_one_hint_with_concurrent_messages(self):
+        # Un album di foto (o più messaggi ravvicinati) arriva come più update elaborati in
+        # parallelo (concurrent_updates): in chat deve comunque restare un solo promemoria (ASY-02)
+        storage.subscribers = [42]
+        id_messaggi = iter(range(100, 200))
+
+        async def invio_lento(*args, **kwargs):
+            await asyncio.sleep(0.05)
+            return SimpleNamespace(message_id=next(id_messaggi))
+
+        self.context.bot.send_message = AsyncMock(side_effect=invio_lento)
+        await asyncio.gather(*(handlers.handle_message(self.make_update(), self.context) for _ in range(3)))
+
+        cancellati = {c.kwargs["message_id"] for c in self.context.bot.delete_message.call_args_list}
+        self.assertEqual({100, 101, 102} - cancellati, {self.context.chat_data["hint_message_id"]})
 
     async def test_handle_message_works_if_delete_fails(self):
         storage.subscribers = [42]
