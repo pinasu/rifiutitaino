@@ -1171,6 +1171,32 @@ class TestTrashBot(unittest.IsolatedAsyncioTestCase):
             self.assertRegex(giorno, r"^\d{2}-\d{2}-26$")
             self.assertIsInstance(rifiuti, list)
 
+    def test_calendar_2027_also_contains_all_2026_dates(self):
+        # DAT-01: il bot legge un solo calendario, solo all'avvio. 2027.json deve contenere anche tutte
+        # le date del 2026, così si può passare al nuovo file in qualsiasi giorno senza perdere dicembre
+        def senza_chiavi_doppie(coppie):
+            chiavi = [k for k, _ in coppie]
+            self.assertEqual(len(chiavi), len(set(chiavi)), "data ripetuta nel calendario")
+            return dict(coppie)
+
+        calendari = {}
+        for anno in ("2026", "2027"):
+            with patch.dict(os.environ, {"BOT_DATA_DIR": PROJECT_DIR}):
+                percorso = config.calendar_path(f"{anno}.json")
+            with open(percorso, encoding="utf-8") as f:
+                calendari[anno] = json.load(f, object_pairs_hook=senza_chiavi_doppie)
+
+        nuovo = calendari["2027"]
+        self.assertEqual({g: r for g, r in nuovo.items() if g.endswith("-26")}, calendari["2026"])
+        mesi_2027 = {datetime.strptime(g, "%d-%m-%y").month for g in nuovo if g.endswith("-27")}
+        self.assertEqual(mesi_2027, set(range(1, 13)))
+        for giorno, rifiuti in nuovo.items():
+            self.assertRegex(giorno, r"^\d{2}-\d{2}-2[67]$")
+            datetime.strptime(giorno, "%d-%m-%y")  # data valida
+            self.assertTrue(rifiuti)
+            for rifiuto in rifiuti:
+                self.assertIn(rifiuto, messages.TRASH_ICONS)
+
     def test_import_has_no_side_effects(self):
         cartella_vuota = tempfile.mkdtemp(prefix="trash_bot_import_")
         risultato = subprocess.run(
