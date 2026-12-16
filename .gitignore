@@ -4,5 +4,15 @@ logs/
 subscribers.json
 medici_utenti.json
 page_cache.json
-__pycache__/trash_bot.cpython-312.pyc
 __pycache__/
+
+# Ambienti virtuali (il README fa creare "venv" nella cartella del progetto)
+venv/
+.venv/
+
+# File d'ambiente con il token: il modello versionato è .env.example
+.env
+*.env
+
+# File temporanei della scrittura atomica (save_json) rimasti dopo un'interruzione
+*.tmp
