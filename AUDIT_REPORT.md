@@ -1,0 +1,552 @@
+# Audit tecnico del bot Telegram "Rifiuti Taino"
+
+- **Ramo:** `audit/ottimizzazione`, creato dal commit `4675591` (ramo `refactoring`).
+- **Data:** 16/12/2026.
+- **Nessun push, merge o deploy eseguito.** Il bot non è mai stato avviato con il token reale: i test simulano le API di Telegram.
+
+Convenzione per `File:riga`: le righe si riferiscono al ramo finale. Per i problemi corretti, tra parentesi, c'è la riga del commit di partenza `4675591`.
+
+## 1. Sintesi audit
+
+### Esito
+
+- **Problemi corretti:** 13, ciascuno con un commit e una verifica: un test automatico per le correzioni al codice, comandi di controllo per configurazione e documentazione (sezione 2).
+  - 5 sono di priorità Media, tra cui la causa della lentezza che si trova nel codice (ASY-01).
+- **Test:** la suite passa da 85 a 102 test, tutti verdi su Python 3.10, 3.11, 3.12 e 3.14 (2 saltati perché richiedono la rete). Nessun test che passava all'inizio ora fallisce.
+- **Comportamento invariato:**
+  - comandi, handler, callback, job, tastiere e testi;
+  - formato dei dati e variabili d'ambiente.
+  
+  La mappa di confronto è nella sezione 3.2.
+- **Un solo problema di priorità Alta, ancora aperto (DAT-01):** il calendario della raccolta finisce il 31/12/2026, cioè tra 15 giorni, e manca quello del 2027. Non l'ho corretto perché servono i dati reali del Comune.
+- **Lentezza:** nel codice la causa era il download delle pagine del Comune mentre l'utente aspettava. Riguarda solo /medico (dott. Htet) e /biblioteca. `/trash` ed `/ecocentro` fanno una sola chiamata a Telegram. Se anche questi sono lenti, la causa è fuori dal codice: rete, scheda SD o alimentazione del Raspberry, oppure due istanze del bot attive. I comandi per la diagnosi sono nella sezione 3.4.
+
+### Stack
+
+| Voce | Valore |
+|---|---|
+| Linguaggio | Python 3.9 o superiore per il bot; i test richiedono 3.10 o superiore. La versione in produzione non è verificata. |
+| Libreria Telegram | python-telegram-bot 21.10 con `[job-queue]`. Dipendenze indirette risolte al 16/12/2026: httpx 0.29.0, APScheduler 3.11.3, anyio 4.16.0. |
+| Ricezione aggiornamenti | Long polling (`run_polling`), `concurrent_updates(True)` (256 aggiornamenti in parallelo) |
+| Dati | Nessun database. File JSON: `config.json`, `data/trash/<anno>.json`, `subscribers.json`, `medici_utenti.json`, `page_cache.json` e log giornalieri in `logs/`. |
+| Servizi esterni | Bot API di Telegram. Pagine del Comune (medico Htet, biblioteca), lette con `urllib` in un thread e interpretate con espressioni regolari. |
+| Deploy | Servizio systemd su Raspberry Pi, secondo il README (non verificabile). Nessun Dockerfile e nessuna CI. |
+| Test | `unittest`, 102 test (2 saltati: richiedono la rete e `RUN_LIVE_TESTS=1`). Snapshot dei testi: 24 scenari, 119 messaggi. |
+
+### Assunzioni
+
+1. **Copia di lavoro principale.** Nella cartella principale c'erano 18 file modificati solo nei fine riga (CRLF): `git diff --ignore-cr-at-eol` è vuoto. Non li ho toccati. Ho lavorato in un worktree separato (`../rifiutitaino-audit`) sul ramo `audit/ottimizzazione`.
+2. **Base dell'audit.** Ho usato il ramo corrente `refactoring` (25 commit avanti rispetto a `origin/main`), non `main`.
+3. **Produzione.** È quella descritta dal README: Raspberry Pi con systemd e polling. Non ho accesso alla macchina, quindi unit installata, versione di Python, fuso di sistema e latenze reali sono **non verificati**.
+4. **ASY-01.** Considero accettabile mostrare una copia della pagina vecchia al massimo di 24 ore, perché gli orari cambiano di rado: la pagina della biblioteca risulta aggiornata al 18 febbraio 2026. Oltre le 24 ore il bot aspetta la pagina nuova, come prima.
+5. **DAT-02.** Una pagina del medico senza orari è un errore, come già succedeva per la biblioteca, e non significa "il medico non riceve".
+6. **ARC-01.** Ho tolto la riga che non aveva effetto invece di renderla efficace con `time.tzset()`, per non cambiare gli orari dei log.
+7. **UX-01.** Le regole del Markdown v1 vengono dalla documentazione della Bot API. Le ho verificate con un parser nei test, non sui server di Telegram.
+8. **Test live** (`RUN_LIVE_TESTS=1`). Li ho eseguiti una volta. Fanno solo letture (GET) delle pagine pubbliche del Comune, come il bot.
+9. **Strumenti.** ruff, mypy e pip-audit sono stati usati tramite `uvx`, senza aggiungerli al progetto.
+
+### Aree senza problemi o non applicabili
+
+**Non applicabili:**
+- database: i dati sono in file JSON, quindi non ci sono schema SQL, indici, N+1, transazioni, migrazioni né SQL injection;
+- comandi e callback di amministrazione: non esistono;
+- webhook e secret token: il bot usa il polling;
+- Mini App e pannello web;
+- Dockerfile;
+- ConversationHandler e stati di conversazione.
+
+**Verificate senza problemi:**
+- **Scritture JSON:** atomiche (file temporaneo, poi `fsync`, poi `os.replace`).
+- **Callback:** ogni callback riceve `answer()` come prima istruzione (`handlers.py:152`). I valori sconosciuti vengono ignorati e i bottoni già inviati continuano a funzionare. Nella cronologia è sempre esistito un solo formato di `callback_data` (`medico:*`).
+- **Utenti che bloccano il bot:** vengono rimossi alla notifica successiva (`handlers.py:112-114`).
+- **RetryAfter:** gestito nella notifica (`handlers.py:125-130`). È presente un gestore globale degli errori.
+- **Arresto:** `run_polling` gestisce il SIGTERM di systemd. Le scritture atomiche evitano file danneggiati.
+- **Job:** ne viene registrato uno solo. Le notifiche doppie sono possibili solo con due istanze attive; ora il README lo segnala.
+- **Limiti di Telegram:**
+  - il messaggio più lungo negli scenari è di 434 caratteri, su un limite di 4096;
+  - `callback_data` è di 13 byte al massimo, su un limite di 64;
+  - il bot non invia media né didascalie.
+- **Stato globale:** viene modificato solo dall'event loop. I download in thread non lo toccano. L'unica race condition era ASY-02.
+- **Segreti:** nessuno nei 41 commit della cronologia. Ci sono solo segnaposti: `123456789:ABC-IL-TUO-TOKEN` nel README e `123:TEST` nei test. `config.json` e i file con i dati degli utenti non sono mai stati committati.
+- **Dipendenze:** nessuna vulnerabilità nota (pip-audit su PyPI e OSV, 16/12/2026).
+- **Tono, emoji e input imprevisti:** tono ed emoji sono coerenti in tutti i messaggi. Testo libero, foto e comandi sconosciuti finiscono al gestore generico, che cancella il messaggio e mostra il promemoria: nessuna conversazione resta senza uscita, salvo UX-02.
+
+### Problemi
+
+| ID | Priorità | Area | File:riga | Problema e impatto | Stato |
+|---|---|---|---|---|---|
+| DAT-01 | Alta | Dati | `data/trash/2026.json:117`, `sources.py:13-29`, `handlers.py:96-102` | Il calendario finisce il 31-12-26 e manca quello del 2027. Dalla sera del 31/12/2026, `/trash` risponderà "Domani non c'è niente da esporre!" e la notifica delle 20:00 non partirà. Gli utenti non vengono avvisati: compare solo un avviso nel log. Mancano 15 giorni. | In sospeso |
+| ASY-01 | Media | Async / prestazioni | `web.py:31-92` (29-55) | **Lentezza.** Nei casi seguenti `/medico` (Htet) e `/biblioteca` scaricavano la pagina del Comune mentre l'utente aspettava: cache scaduta (6 h), riavvio, sito lento. L'attesa arrivava a 15 s con una copia di riserva e a 31 s senza (2 tentativi da 15 s più 1 s di pausa). Chi chiedeva la stessa pagina nel frattempo restava in coda sullo stesso lock.<br>Ora una copia scaduta da meno di 24 h si usa subito e la pagina si riscarica in background.<br>**Resta un caso:** la prima richiesta dopo un riavvio aspetta ancora il download, perché la copia su disco non ha data. L'attesa arriva a 15 s solo se il sito non risponde. Per eliminarla bisognerebbe salvare la data nella copia, ma questo cambia il formato di `page_cache.json`. | Corretto (`733e6ef`) |
+| ASY-02 | Media | Async | `handlers.py:20-22, 56-77` (44-72) | Con `concurrent_updates`, i messaggi della stessa chat che arrivano insieme (album di foto, inoltri) erano elaborati in parallelo. Ognuno leggeva `chat_data` prima che gli altri lo aggiornassero, così in chat restavano più promemoria: 3 messaggi producevano 3 promemoria (riprodotto nei test). L'obiettivo era tenerne uno solo. | Corretto (`2669f81`) |
+| DAT-02 | Media | Dati | `sources.py:78-81` (32-78) | Se la pagina del medico cambia impaginazione e non contiene più orari, il bot rispondeva "Spiacente, oggi il medico non riceve" anche nei giorni di ricevimento. Inoltre sovrascriveva su disco l'ultima copia valida. | Corretto (`07c64af`) |
+| UX-01 | Media | UX Telegram | `messages.py:53-58, 78, 105, 110, 119, 136, 164` (65, 92, 97, 106, 123, 151) | Il testo dinamico dentro `*grassetto*` e `_corsivo_` passava da `escape_markdown`, che nel Markdown v1 vale solo fuori dalle entità. Due conseguenze:<br>• la barra di escape restava visibile: con la pagina di oggi i contatti del dott. Htet mostravano `e-mail: \[email protetta]`;<br>• un `_` o un `*` nel testo (per esempio un'email con trattino basso) faceva rifiutare a Telegram tutto il messaggio ("Can't find end of the entity"), e `/medico` non rispondeva. | Corretto (`f5925dd`) |
+| DEP-01 | Media | Config / deploy | `config.py:31, 43` (29, 37) | `config.json` e il calendario venivano aperti senza indicare la codifica. Il bot non partiva in due casi:<br>• locale non UTF-8 (`LANG=C`, Windows) e calendario con lettere accentate (`UnicodeDecodeError`);<br>• file salvato "con BOM" da un editor Windows (`JSONDecodeError`).<br>È un rischio concreto per il calendario 2027, da scrivere a mano (DAT-01). | Corretto (`170864c`) |
+| DAT-04 | Media | Dati | `sources.py:51-56, 111`, `messages.py:136` | Il sito del Comune ora nasconde le email: mostra "[email protetta]" e le decodifica con JavaScript. Effetti:<br>• `/biblioteca` non mostra più l'email (prima la leggeva da un link `mailto:`);<br>• i contatti del dott. Htet mostrano "e-mail: [email protetta]";<br>• il test live `test_fetch_biblioteca_info_live_page` fallisce, già sul commit di partenza. | In sospeso |
+| UX-05 | Media | UX / privacy | `handlers.py:27, 42, 57`, `storage.py:43` | Qualsiasi chat che scrive qualcosa viene iscritta alla notifica serale. Non esiste un modo per disiscriversi, se non bloccare il bot o togliere la chat a mano da `subscribers.json`. | In sospeso |
+| UX-06 | Media | UX / sicurezza | `app.py:23`, `handlers.py:48-77` | Il bot non è limitato alle chat private. Se viene aggiunto come amministratore a un gruppo o a un canale, il gestore generico cancella ogni messaggio dei membri, pubblica un promemoria e iscrive il gruppo alla notifica. Non verificato su Telegram: dipende dalla privacy mode e dai permessi. | In sospeso |
+| ASY-03 | Media | Affidabilità | `handlers.py:108-130` | La notifica serale riprova solo dopo un RetryAfter. Un errore di rete o un timeout su una chat (per esempio connessione del Raspberry instabile alle 20:00) fa perdere a quella chat il promemoria del giorno. Nel log resta solo una riga di errore. | Proposto |
+| SEC-02 | Bassa | Sicurezza | `logs.py:51-53` (50) | httpx scrive a livello INFO l'URL di ogni chiamata a Telegram, e l'URL contiene il token. Oggi quei log non finiscono da nessuna parte, perché il logger radice non ha handler. Basterebbe però abilitare INFO, per esempio con `logging.basicConfig(level=logging.INFO)` come negli esempi di PTB, per scrivere il token nel journal. È un rischio latente. | Corretto (`b93ea82`) |
+| ARC-01 | Bassa | Architettura | `app.py:53-54` (54) | `os.environ['TZ'] = 'Europe/Rome'` veniva impostata dopo l'import di `time` e senza `time.tzset()`, quindi non aveva effetto (verificato). Era fuorviante: sembrava fissare il fuso dei log, che invece seguono l'ora di sistema. | Corretto (`72f9be8`) |
+| DEP-05 | Bassa | Config | `config.py:37-40, 55-57` (23-49) | Senza token o senza `calendar_file` il bot si fermava con errori poco chiari (`KeyError`, `InvalidToken` di PTB). Erano visibili solo nel journal e non nel log del bot. | Corretto (`e1418c3`) |
+| DEP-02 | Bassa | Build | `.gitignore` | Mancavano `venv/`, `.venv/`, `.env` e `*.tmp`: c'era il rischio di committare il virtualenv o un `.env` con il token. C'era anche una riga ridondante per un `.pyc`. | Corretto (`50b14f1`) |
+| DEP-04 | Bassa | Config | `.env.example` (nuovo) | Le variabili d'ambiente `TELEGRAM_TOKEN` e `BOT_DATA_DIR` non avevano un file modello. | Corretto (`50b14f1`) |
+| DEP-03 | Bassa | Build | `.gitattributes` (nuovo) | I fine riga non erano normalizzati. Nella copia di lavoro principale 18 file risultano modificati solo per CRLF, e un commit fatto da Windows porterebbe i CRLF nel repository. | Corretto (`4158b04`) |
+| DEP-06 | Bassa | Documentazione | `README.md` (77, 122, 124-134, 181, 231, 244) | Il README non era allineato al codice:<br>• la procedura annuale del calendario non diceva che il bot legge un solo file: cambiando file prima di fine anno, `/trash` perde le date di dicembre;<br>• l'esempio di orari "dalle 9 alle 12" non viene letto dal codice, e quel giorno risulterebbe chiuso;<br>• la unit systemd non aveva `Restart=`;<br>• `page_cache.json` non era citato;<br>• mancavano i requisiti Python dei test. | Corretto (`6d8c292`, `028988d`) |
+| ARC-02 | Bassa | Architettura | `test/test_trash_bot.py` (911) | Import inutilizzato (ruff F401). | Corretto (`ae8f7e1`) |
+| UX-02 | Bassa | UX Telegram | `handlers.py:177` | Il messaggio di errore di `/medico` non ha il bottone "🔄 Cambia medico". Chi ha scelto il dott. Htet, se la pagina non si legge e non c'è nessuna copia salvata, non può passare all'altro medico: resta senza uscita. È raro, perché serve che manchi anche `page_cache.json`. | In sospeso |
+| UX-04 | Bassa | UX Telegram | `app.py:16-20` | Non esiste `/help`, che Telegram consiglia a tutti i bot insieme a `/start`: chi lo scrive vede il messaggio cancellato e il promemoria. Il menu dei comandi non è impostato dal codice ma da BotFather (non verificato). | In sospeso |
+| UX-07 | Bassa | Dati | `sources.py:98` | Gli orari della biblioteca si leggono solo se hanno i minuti: una riga come "dalle 9 alle 12" viene ignorata e quel giorno risulta chiuso. Oggi la pagina usa i minuti. | In sospeso |
+| DAT-03 | Bassa | Dati | `data.py:8`, `messages.py:85` | I giorni festivi non sono considerati per l'ecocentro (né per biblioteca e medico). `/ecocentro` risponde "APERTO" sabato 26/12/2026 (Santo Stefano) e mercoledì 06/01/2027 (Epifania): non ho verificato se in quei giorni sia chiuso. Il calendario dei rifiuti invece gestisce i festivi con date esplicite, per esempio venerdì 02-01-26. | In sospeso |
+| SEC-01 | Bassa | Privacy | `handlers.py:29, 31, 43, 59, 140, 164, 189`, `logs.py:10` | Il chat_id compare in ogni riga di log e la scelta del medico pure ("Chat … ha impostato il medico: htet"). I log restano 7 giorni. I permessi di `subscribers.json` e `medici_utenti.json` dipendono dall'umask del servizio (non verificati). | In sospeso |
+| ASY-04 | Bassa | Affidabilità | `app.py:31-36` | Se il bot è fermo alle 20:00 (riavvio, blackout), la notifica di quella sera si perde. Verificato sul trigger: con un riavvio alle 20:05, la notifica successiva è il giorno dopo alle 20:00. | Proposto |
+| ASY-05 | Bassa | Prestazioni | `storage.py:14-21` | `save_json` esegue `fsync` nel thread dell'event loop. Su una scheda SD lenta blocca tutte le risposte per la durata della scrittura. Succede solo quando il bot scrive: nuovo iscritto, scelta del medico, copia di una pagina. | Proposto |
+| ARC-03 | Bassa | Log | `logs.py:50-69` | Solo il logger `trash_bot` scrive in `logs/bot_*.log`. Avvisi ed errori di PTB e APScheduler, come gli errori di rete del polling, finiscono solo nel journal di systemd. | Proposto |
+| ARC-04 | Bassa | Gestione errori | `app.py:39-40` | Se l'orario in `notifications.time` è malformato, il bot registra l'errore nel log e parte senza notifica serale. Gli altri `except Exception` (`handlers.py:84, 115, 175, 193`) sono voluti: servono per il best effort, per isolare ogni chat o per mostrare un messaggio all'utente, e registrano l'errore. | Proposto |
+| UX-03 | Bassa | UX Telegram | `messages.py:31, 38` | L'orario "20:00" è scritto nei testi, mentre quello reale viene da `config.json` (`notifications.time`). Se si cambia la configurazione, i messaggi indicano un'ora sbagliata. | Proposto |
+| DEP-07 | Bassa | Build | `requirements.txt:1` | È fissata solo python-telegram-bot. httpx, APScheduler e le altre dipendenze indirette vengono scelte al momento dell'installazione, entro i limiti di PTB: reinstallando sul Raspberry si possono ottenere versioni mai provate. | Proposto |
+| DEP-08 | Bassa | Build | `requirements.txt:1` | PTB 21.10 non ha vulnerabilità note, ma è indietro: l'ultima della serie 21 è la 21.11.1, l'ultima in assoluto la 22.8. La suite passa con entrambe (verificato). Con la 22.x compare un avviso di deprecazione su `retry_after`, che il codice già gestisce. | Proposto |
+| DEP-09 | Bassa | Build | (assente) | Non c'è CI: i test si eseguono solo a mano. | Proposto |
+| DEP-10 | Bassa | Deploy | Raspberry (non verificabile) | La versione di Python in produzione non è nota. Se è la 3.9 (Raspberry Pi OS Bullseye), non riceve aggiornamenti di sicurezza da ottobre 2025. | Proposto |
+
+### Correzioni proposte, non applicate
+
+| ID | Correzione proposta | Perché non è applicata |
+|---|---|---|
+| ASY-03 | In `send_with_retry`, riprovare una volta anche dopo `NetworkError`, aspettando qualche secondo. | Dopo un `TimedOut` il messaggio potrebbe essere già arrivato, quindi riprovare rischia un doppione. Meglio decidere quale dei due errori si preferisce. |
+| ASY-04 | Salvare la data dell'ultima notifica inviata. All'avvio, se l'invio della sera è stato saltato e si è ancora entro un orario limite (per esempio le 22:00), inviarlo. | È un comportamento nuovo: va scelto l'orario limite. |
+| ASY-05 | Eseguire `save_json` con `await asyncio.to_thread(...)` nei punti in cui viene chiamata. | Le funzioni di `storage` diventerebbero asincrone e le scritture sono rare. Ha senso solo se la diagnosi (3.4) mostra una SD lenta. |
+| ARC-03 | Aggiungere l'handler del bot anche ai logger `telegram` e `apscheduler`, a livello WARNING. | Cambia il contenuto dei log: proposta a basso rischio. |
+| ARC-04 | Validare `notifications.time` in `load_config` e fermare l'avvio se è malformato, come per DEP-05. | Oggi il bot preferisce partire comunque: forse è voluto. |
+| UX-03 | Costruire il testo dell'orario a partire da `notifications.time`. | Con la configurazione del README il testo resterebbe identico, ma va verificato il `config.json` di produzione. |
+| DEP-07 | Sul Raspberry, dopo un deploy riuscito, eseguire `pip freeze > constraints.txt`. Poi installare con `pip install -r requirements.txt -c constraints.txt`. | Va generato nell'ambiente di produzione. |
+| DEP-08 | Passare prima alla 21.11.1 (stessa serie), poi alla 22.x in un ramo dedicato. Per provare il comportamento futuro, avviare con `PTB_TIMEDELTA=1`. | L'aggiornamento di versione principale è da proporre, non da applicare (vincolo dell'audit). |
+| DEP-09 | Aggiungere un workflow GitHub Actions che esegua `python -m unittest discover test` su Python 3.10-3.13 a ogni push. | Il repository è su GitHub; la CI ha costi e impostazioni da decidere. |
+| DEP-10 | Eseguire `python3 --version` sul Raspberry. Se la versione è 3.9, pianificare il passaggio a Raspberry Pi OS Bookworm (Python 3.11). | Riguarda la macchina di produzione. |
+
+## 2. File modificati
+
+| File | Motivo | ID | Commit |
+|---|---|---|---|
+| `taino_bot/web.py` | Copia scaduta servita subito, aggiornamento in background, annotazione di tipo | ASY-01 | `733e6ef`, `aca333f` |
+| `taino_bot/sources.py` | Pagina del medico senza orari trattata come errore | DAT-02 | `07c64af` |
+| `taino_bot/messages.py` | `grassetto()` e `corsivo()` per il testo dinamico dentro le entità | UX-01 | `f5925dd` |
+| `taino_bot/handlers.py` | Lock per chat in `handle_message`, annotazione di tipo | ASY-02 | `2669f81`, `aca333f` |
+| `taino_bot/app.py` | Rimossa `os.environ['TZ']` | ARC-01 | `72f9be8` |
+| `taino_bot/logs.py` | Logger `httpx` fisso a WARNING | SEC-02 | `b93ea82` |
+| `taino_bot/config.py` | Token e `calendar_file` obbligatori; lettura in UTF-8, con o senza BOM | DEP-05, DEP-01 | `e1418c3`, `170864c` |
+| `test/test_trash_bot.py` | 17 test nuovi; rete bloccata nei test; rimosso import inutilizzato | tutti, ARC-02 | ogni commit di codice, `ae8f7e1`, `733ab3f` |
+| `.gitignore` | `venv/`, `.venv/`, `.env`, `*.env`, `*.tmp` | DEP-02 | `50b14f1` |
+| `.env.example` (nuovo) | Modello delle variabili d'ambiente, senza valori reali | DEP-04 | `50b14f1` |
+| `.gitattributes` (nuovo) | `* text=auto`: fine riga LF nel repository | DEP-03 | `4158b04` |
+| `README.md` | Allineato al codice; unit systemd completa; cambio di calendario a fine anno | DEP-06 | `6d8c292`, `028988d` |
+| `AUDIT_REPORT.md` (nuovo) | Questo report | — | ultimo commit del ramo |
+
+**Test aggiunti** (ognuno falliva prima della correzione, salvo dove indicato):
+
+| ID | Test |
+|---|---|
+| ASY-01 | `test_expired_copy_is_served_without_waiting_for_the_site`, `test_biblioteca_answers_immediately_when_site_is_slow` |
+| ASY-01 (protezione da regressioni, passano anche prima) | `test_concurrent_requests_on_expired_copy_download_once`, `test_copy_older_than_stale_max_age_waits_for_fresh_page`, `test_copy_older_than_stale_max_age_is_still_used_if_site_is_down` |
+| ASY-02 | `test_handle_message_keeps_one_hint_with_concurrent_messages` |
+| DAT-02 | `test_fetch_medico_info_page_without_hours`, `test_htet_page_without_hours_keeps_last_valid_copy` |
+| UX-01 | `test_dynamic_text_inside_bold_and_italic`, `test_htet_contact_with_underscore_is_sent_correctly` |
+| UX-01 (supporto) | `test_markdown_parser_follows_telegram_rules`, `test_all_markdown_messages_parse` |
+| SEC-02 | `test_bot_token_never_logged_by_httpx` |
+| DEP-05 | `test_missing_token_or_calendar_file_fails_clearly` |
+| DEP-05 (protezione da regressioni) | `test_token_only_in_environment` |
+| DEP-01 | `test_calendar_with_accents_is_read_as_utf8_with_any_system_encoding`, `test_config_and_calendar_saved_with_bom_are_read` |
+
+Nei test esistenti:
+- nessuna asserzione è stata tolta: sono passate da 189 a 224;
+- i tre test della cache ora aspettano anche l'aggiornamento in background e hanno più verifiche;
+- un blocco della rete in `setUp` fa fallire ogni download non simulato;
+- i due test live lo disattivano esplicitamente.
+
+**Verifiche delle correzioni senza test automatico:**
+- **ARC-01:** con `os.environ['TZ']` cambiato dopo l'import di `time` il fuso resta lo stesso (CET → CET); cambia solo dopo `time.tzset()` (CET → EST). La suite completa passa.
+- **ARC-02:** `uvx ruff check --select F .` restituisce "All checks passed!".
+- **DEP-02:**
+  - `git ls-files -ci --exclude-standard` è vuoto: nessun file già tracciato diventa ignorato;
+  - `git check-ignore` ignora `.env`, `segreti.env`, `venv/`, `.venv/` e `*.tmp`, ma non `.env.example`.
+- **DEP-03:** in un clone temporaneo, un file con CRLF finisce nell'indice come LF (`git ls-files --eol`: `i/lf`); senza `.gitattributes` finiva come `i/crlf`. Nel ramo i 20 file di testo sono `i/lf` e il PDF è `-text`.
+- **DEP-04:** `.env.example` contiene solo segnaposti commentati, nessun valore reale.
+- **DEP-06:** gli esempi del README sono stati confrontati con il codice. Per esempio, "dalle 9 alle 12" non produce orari: verificato con `fetch_biblioteca_info` su una pagina di prova.
+
+### Estratti significativi
+
+ASY-01, `taino_bot/web.py`: la copia scaduta da meno di `STALE_MAX_AGE` (24 h) viene restituita subito e la pagina si riscarica in background, una sola volta per pagina:
+
+```python
+salvato = _page_cache.get(nome)
+if salvato:
+    eta = monotonic() - salvato[0]
+    if eta < PAGE_CACHE_TTL:
+        return salvato[1]
+    if eta < STALE_MAX_AGE:
+        _aggiorna_in_background(nome, fetch_fn)
+        return salvato[1]
+async with _page_cache_locks.setdefault(nome, asyncio.Lock()):
+    return await _scarica(nome, fetch_fn)   # logica di prima, invariata
+```
+
+ASY-02, `taino_bot/handlers.py`: il corpo di `handle_message`, senza altre modifiche, ora si esegue sotto un lock per chat:
+
+```python
+async with _hint_locks.setdefault(chat_id, asyncio.Lock()):
+    ...  # iscrizione, cancellazione del messaggio, nuovo promemoria, cancellazione del precedente
+```
+
+DAT-02, `taino_bot/sources.py`:
+
+```python
+if not any(studio["orari"] for studio in studi):
+    raise ValueError("Nessun orario trovato nella pagina del medico")
+```
+
+UX-01, `taino_bot/messages.py`. Si applica la ricetta della documentazione di Telegram: l'entità si chiude e si riapre attorno al carattere speciale, come in `_snake_\__case_`.
+
+```python
+def grassetto(testo):
+    return "*" + testo.replace("*", "*\\**") + "*"
+
+def corsivo(testo):
+    return "_" + testo.replace("_", "_\\__") + "_"
+
+-        messaggio += f"ℹ️ _{escape_markdown(contatto)}_\n"
++        messaggio += f"ℹ️ {corsivo(contatto)}\n"
+```
+
+DEP-01 e DEP-05, `taino_bot/config.py`:
+
+```python
+with open(data_path('config.json'), 'r', encoding='utf-8-sig') as f:
+...
+if not config.get('token'):
+    raise ValueError("Token del bot mancante: imposta la variabile d'ambiente TELEGRAM_TOKEN o \"token\" in config.json")
+if not config.get('calendar_file'):
+    raise ValueError("Campo \"calendar_file\" mancante in config.json")
+```
+
+SEC-02, `taino_bot/logs.py`, prima riga di `setup_logging`:
+
+```python
+logging.getLogger('httpx').setLevel(logging.WARNING)
+```
+
+ARC-01, `taino_bot/app.py`:
+
+```python
+-    os.environ['TZ'] = 'Europe/Rome'
++    # Il fuso di Roma è esplicito dove conta (utils.adesso, orario della notifica serale);
++    # i log usano l'ora di sistema (sul Raspberry: timedatectl set-timezone Europe/Rome)
+```
+
+### Comandi per vedere il diff completo
+
+```bash
+git log --oneline 4675591..audit/ottimizzazione           # elenco dei commit
+git diff 4675591..audit/ottimizzazione                    # diff completo
+git diff 4675591..audit/ottimizzazione -- taino_bot/      # solo il codice del bot
+git show 733e6ef                                          # un singolo commit
+```
+
+## 3. Verifica e deploy
+
+### 3.1 Partenza e risultato finale
+
+**Ambiente:**
+- WSL2 (Ubuntu), con virtualenv creati con `uv` fuori dal repository;
+- dipendenze da `requirements.txt`.
+
+**Comandi eseguiti** (dalla radice del repository, se non indicato altrimenti):
+- **suite:** `python -W default -m unittest discover test`;
+- **test live:** `RUN_LIVE_TESTS=1 python -m unittest discover test -k live`;
+- **ruff solo regole F:** `uvx ruff check --select F .`;
+- **ruff esteso:** `uvx ruff check --select F,E,W,B,ASYNC,BLE,S,PLE,PLW,RUF,UP --ignore E501,RUF001,RUF002,RUF003,UP015 taino_bot trash_bot.py`;
+- **mypy:** `uvx --with "python-telegram-bot[job-queue]==21.10" mypy --ignore-missing-imports --check-untyped-defs taino_bot trash_bot.py`;
+- **vulnerabilità:** `uvx pip-audit -r <file di pip freeze> --no-deps`, una volta con il database di PyPI e una con OSV (`--vulnerability-service osv`);
+- **mappa del comportamento:** uno script costruisce l'`Application` con `build_application` ed elenca handler, job, tastiere e `callback_data`.
+
+| Controllo | Partenza (`4675591`) | Finale |
+|---|---|---|
+| Suite, Python 3.12.3 | 85 test, OK (2 saltati) | 102 test, OK (2 saltati) |
+| Suite, Python 3.10, 3.11, 3.14 | 85 test, OK (2 saltati) | 102 test, OK (2 saltati) |
+| Suite, Python 3.9.25 | 2 errori in `test_calendar_is_read_from_data_trash` (`assertNoLogs` non esiste in 3.9) | gli stessi 2 errori, nessun altro; il bot funziona su 3.9 |
+| Suite con PTB 21.11.1 e PTB 22.8 | non eseguita | 102 test, OK (2 saltati) |
+| Test live (rete reale) | medico OK; biblioteca **FAIL** (`info["email"]` è None) | identico: è DAT-04, causato da una modifica del sito |
+| ruff, solo regole F (tutto il repository) | 1 errore (F401) | 0 errori |
+| ruff esteso (`taino_bot`, `trash_bot.py`) | 8 segnalazioni | le stesse 8 (sotto) |
+| mypy | 34 errori | 34, nessuno nuovo |
+| pip-audit | nessuna vulnerabilità nota | invariato (`requirements.txt` non cambia) |
+| Mappa del comportamento | 12 voci | identica (`diff` vuoto) |
+
+**Segnalazioni ruff rimaste:**
+- 5 `BLE001`: vedi ARC-04;
+- 1 `E701` in `logs.py:24`, solo stile;
+- 2 `S310` in `web.py:26-27`: falsi positivi, perché gli URL sono costanti `https`.
+
+**Errori mypy:** sono soprattutto `union-attr` teorici sugli Optional dei tipi PTB, per esempio `update.effective_chat`.
+
+**Vulnerabilità (pip-audit):** controllate le versioni risolte:
+- python-telegram-bot 21.10;
+- httpx 0.29.0, httpcore 1.0.9;
+- APScheduler 3.11.3, anyio 4.16.0;
+- certifi 2026.11.20, h11 0.16.0, idna 3.22;
+- tzlocal 5.4.5, typing-extensions 4.16.0.
+
+### 3.2 Mappa del comportamento (preservata)
+
+| Elemento | Valore (identico prima e dopo) |
+|---|---|
+| Comandi | `/start` → `start`<br>`/trash` → `send_trash_exposure`<br>`/ecocentro` → `send_ecocentro_openings`<br>`/medico` → `send_medico_hours`<br>`/biblioteca` → `send_biblioteca_hours` |
+| Callback | pattern `^medico:` → `handle_medico_choice`<br>`callback_data`: `medico:htet`, `medico:marzo`, `medico:cambia` |
+| Altri messaggi | `MessageHandler(filters.ALL)` → `handle_message`, registrato per ultimo |
+| Errori | `error_handler` |
+| Job | `daily_trash_notification` → `send_daily_notification`: tutti i giorni all'ora di `config.json`, fuso Europe/Rome |
+| Tastiera | `/trash`, `/ecocentro`, `/medico`, `/biblioteca` |
+| Stato per chat | `chat_data["hint_message_id"]`. Non ci sono ConversationHandler. |
+| Dati | `config.json`, `data/trash/<file>.json`, `subscribers.json`, `medici_utenti.json`, `page_cache.json`, `logs/`, con formati invariati |
+| Variabili d'ambiente | `TELEGRAM_TOKEN`, `BOT_DATA_DIR`, invariate |
+| Testi | Snapshot `test/snapshots/messaggi.json` (24 scenari) invariato |
+
+### 3.3 Come ritestare
+
+**Test automatici.** Basta Python 3.10 o superiore e nessun token:
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python -m unittest discover test        # atteso: Ran 102 tests ... OK (skipped=2)
+```
+
+Singole correzioni (ognuno è atteso OK):
+
+| ID | Comando |
+|---|---|
+| ASY-01 | `.venv/bin/python -m unittest discover test -k expired_copy -k slow -k stale_max_age` |
+| ASY-02 | `.venv/bin/python -m unittest discover test -k concurrent_messages` |
+| DAT-02 | `.venv/bin/python -m unittest discover test -k without_hours` |
+| UX-01 | `.venv/bin/python -m unittest discover test -k markdown -k dynamic_text -k underscore` |
+| SEC-02 | `.venv/bin/python -m unittest discover test -k never_logged` |
+| DEP-05 | `.venv/bin/python -m unittest discover test -k missing_token -k token_only` |
+| DEP-01 | `.venv/bin/python -m unittest discover test -k utf8 -k bom` |
+
+**Su Telegram.** Puoi usare un bot di prova creato con BotFather (`/newbot`) e una cartella di prova. Non usare mai il token di produzione mentre il servizio è attivo: due processi in polling sullo stesso token vanno in conflitto. La cartella di prova deve contenere:
+- `config.json` con `{"calendar_file": "2026.json", "notifications": {"enabled": true, "time": "20:00"}}`;
+- una copia di `data/trash/2026.json`.
+
+Poi avvia:
+
+```bash
+TELEGRAM_TOKEN=<token del bot di prova> BOT_DATA_DIR=<cartella di prova> .venv/bin/python trash_bot.py
+```
+
+In alternativa, esegui gli stessi passi subito dopo il deploy, con il bot vero.
+
+| # | Azione | Risultato atteso |
+|---|---|---|
+| 1 | `/start` | Benvenuto con i 4 comandi, tastiera con 4 bottoni, riga "Riceverai anche la notifica delle 20:00". |
+| 2 | `/trash` | Cosa esporre domani, secondo il calendario. Il 16/12/2026: Umido, Carta e Plastica (data `17-12-26`). |
+| 3 | `/ecocentro` | "APERTO" con l'orario, oppure "CHIUSO", secondo `ECOCENTRO_ORARI` in `taino_bot/data.py`. |
+| 4 | `/medico` (prima volta) | "Chi è il tuo medico di base?" con due bottoni. |
+| 5 | Tocca il dott. Htet | Il messaggio diventa "✅ Medico impostato: …". Arrivano gli orari di oggi con il bottone "🔄 Cambia medico". Nei contatti non compare `\` prima di `[` (UX-01). |
+| 6 | "🔄 Cambia medico", poi l'altro medico | Di nuovo la scelta, poi gli orari del dott. Marzo. |
+| 7 | `/medico` di nuovo | Mostra subito gli orari del medico scelto. |
+| 8 | `/biblioteca` | Stato di oggi, orari della settimana e "Orari aggiornati al 18 febbraio 2026, 17:58" in corsivo. Nessuna riga con l'email (DAT-04). |
+| 9 | Scrivi "ciao", poi un altro messaggio | Ogni messaggio viene cancellato; in chat resta un solo promemoria. |
+| 10 | Invia 3 foto insieme (album) | Le foto vengono cancellate; resta **un solo** promemoria (ASY-02). |
+| 11 | Apri `logs/bot_<data>.log` | Contiene "Configurazione caricata con successo.", "Calendario caricato da …", "Bot configurato e pronto." e una riga per comando. `grep -c "api.telegram.org/bot" logs/*.log` restituisce 0. |
+| 12 | Notifica: nel `config.json` di prova metti un orario fra 2 minuti e riavvia | All'orario arriva la notifica, solo se il giorno dopo c'è una raccolta. Nel log compare "=== INIZIO INVIO NOTIFICHE GIORNALIERE ===". |
+| 13 | Tempo di risposta di ASY-01 (sul Raspberry, dopo il deploy) | Eseguire `grep -hE "Ricevuto comando /(biblioteca\|medico)\|Orari (biblioteca\|medico)" logs/bot_*.log \| tail -20`. Gli orari del log hanno i millisecondi: tra richiesta e risposta deve passare meno di 1-2 s anche oltre 6 ore dall'ultima richiesta. Fa eccezione la prima richiesta dopo un riavvio (vedi ASY-01). Prima si poteva arrivare a 15-31 s. |
+
+### 3.4 Lentezza: diagnosi da fare sul Raspberry (non verificato)
+
+Se i comandi restano lenti dopo il deploy, e in particolare `/trash` ed `/ecocentro` che non usano il sito del Comune:
+
+```bash
+journalctl -u trash_bot --since "-2 days" | grep -iE "conflict|timed out|network|error"   # "Conflict" = due istanze con lo stesso token
+ps aux | grep -c "[t]rash_bot"                                  # deve essere 1
+grep -hE "Ricevuto comando|inviat" logs/bot_*.log | tail -40    # tempo tra richiesta e risposta
+curl -s -o /dev/null -w '%{time_connect} %{time_total}\n' https://api.telegram.org   # latenza verso Telegram
+vcgencmd get_throttled                                          # 0x0 = nessun sottovoltaggio né rallentamento della CPU
+```
+
+### 3.5 Checklist di deploy
+
+**Prima del deploy**
+
+1. Decidi le voci della sezione 4. La più urgente è DAT-01: serve il calendario 2027 entro la sera del 31/12/2026.
+2. Rivedi il ramo con `git log --oneline 4675591..audit/ottimizzazione` e `git diff 4675591..audit/ottimizzazione`.
+3. Nella copia di lavoro principale, i 18 file modificati solo nei fine riga bloccherebbero il merge. Procedi così:
+   1. controlla che non ci siano modifiche vere: `git diff --ignore-cr-at-eol --stat` deve essere vuoto;
+   2. metti da parte i file: `git stash push -m "solo-fine-riga"`;
+   3. unisci il ramo: `git merge --ff-only audit/ottimizzazione` su `refactoring`, oppure con una pull request;
+   4. quando hai verificato che tutto funziona, esegui `git stash drop`.
+   
+   Con il nuovo `.gitattributes` il problema non si ripresenta. Se git mostra ancora file modificati senza differenze, esegui `git add --renormalize .`.
+4. Pubblica il ramo e porta il commit sul Raspberry come fai di solito, per esempio con `git pull`.
+
+**Sul Raspberry** (nella cartella del servizio o in `BOT_DATA_DIR`)
+
+5. Annota il commit attuale per l'eventuale ripristino: `git rev-parse --short HEAD`.
+6. Fai il backup dei dati: `mkdir -p ~/backup-bot && cp -a config.json subscribers.json medici_utenti.json page_cache.json data/trash ~/backup-bot/`.
+7. **Variabili:** nessuna nuova. `TELEGRAM_TOKEN` e `BOT_DATA_DIR` restano invariate; il modello è in `.env.example`. Verifica che:
+   - il token sia in `TELEGRAM_TOKEN` o in `config.json`;
+   - `config.json` contenga `calendar_file`.
+   
+   Ora, senza questi due valori, il bot non parte e scrive il motivo nel log.
+8. **Migrazioni:** nessuna. Non c'è database e i formati dei file JSON non cambiano, `page_cache.json` compreso.
+9. **Dipendenze:** `requirements.txt` non cambia, non c'è niente da installare.
+10. Ferma il servizio, aggiorna e riavvia: `sudo systemctl stop trash_bot`, poi `git pull`, poi `sudo systemctl start trash_bot`. Deve girare una sola istanza: non avviare `python trash_bot.py` a mano con lo stesso token.
+11. Controlla l'avvio:
+    - `systemctl status trash_bot` deve risultare `active (running)`;
+    - `journalctl -u trash_bot -n 50 --no-pager` non deve mostrare traceback;
+    - `tail -n 20 logs/bot_$(date +%F).log` deve contenere "Configurazione caricata con successo.", "Calendario caricato da …", "⏰ Notifiche programmate per le 20:00 …" e "Bot configurato e pronto.".
+12. Ritesta su Telegram (3.3, passi 1-11). La sera, cerca nel log le righe della notifica.
+13. Facoltativo: confronta la unit installata con quella del README usando `systemctl cat trash_bot`. Se manca `Restart=on-failure`, aggiungilo ed esegui `sudo systemctl daemon-reload`.
+
+**Ripristino**
+
+14. Esegui `sudo systemctl stop trash_bot && git checkout <commit annotato al punto 5> && sudo systemctl start trash_bot`. I file di dati sono compatibili nelle due direzioni: il backup serve solo se un file risulta danneggiato.
+
+### 3.6 Non verificato
+
+- **Comportamento sul Raspberry.** Non ho accesso alla macchina: versione di Python, unit systemd installata, fuso di sistema, latenza reale dei comandi e velocità della scheda SD restano da controllare (sezioni 3.4 e 3.5).
+- **Resa su Telegram reale.** Non ho usato nessun token. Il Markdown è verificato rispetto alle regole documentate della Bot API, con un parser nei test.
+- **Questioni che dipendono da Telegram o da dati esterni:**
+  - comportamento in gruppi e canali (UX-06);
+  - orari reali nei giorni festivi (DAT-03);
+  - contenuto del calendario 2027 (DAT-01).
+
+## 4. Decisioni in sospeso
+
+### DAT-01: calendario 2027 (Alta, entro il 31/12/2026)
+
+**Problema.** Il bot carica un solo file di calendario (`calendar_file`). Il file attuale finisce il 31-12-26 e il calendario viene letto solo all'avvio.
+
+Dalla sera del 31/12, quando il bot cerca la data `01-01-27`:
+- `/trash` risponde "Domani non c'è niente da esporre!";
+- la notifica delle 20:00 non parte;
+- nel log compare solo un avviso.
+
+Il primo errore che gli utenti noteranno sarà alla vigilia della prima raccolta del 2027.
+
+**Opzioni**
+
+- **A. Solo dati, senza modifiche al codice.**
+  1. Crea `data/trash/2027.json` dal calendario ufficiale del Comune, nello stesso formato (`"GG-MM-AA": ["UMIDO", ...]`).
+  2. Copia dentro anche le date del 2026 dal giorno del riavvio in poi: il modo più semplice è copiare tutte quelle di `2026.json`. Il bot legge un solo file, quindi se mancano le date di dicembre `/trash` sbaglia già prima di fine anno. Ora il README lo spiega.
+  3. Imposta `"calendar_file": "2027.json"` e riavvia, in un giorno qualsiasi prima del 31/12.
+  
+  Salvalo in UTF-8: grazie a DEP-01 ora va bene anche con BOM.
+- **B. Modifica al codice:** caricare tutti i file in `data/trash/`, così non serve più cambiare configurazione ogni anno.
+- **C. Modifica ai testi:** se la data di domani è oltre l'ultima del calendario, rispondere "⚠️ Calendario non ancora aggiornato" invece di "niente da esporre", e farlo notare anche all'amministratore.
+
+**Rischi**
+- A richiede i dati ufficiali, che non posso inventare. Senza di essi gli utenti leggeranno che non c'è niente da esporre e potrebbero non esporre i rifiuti.
+- B e C cambiano il comportamento e lo snapshot dei testi.
+
+**Raccomandazione:** A subito. C prima della fine del 2027, così l'errore non resta silenzioso. B è facoltativa.
+
+### DAT-04: email nascoste dal sito del Comune (Media)
+
+**Problema.** La pagina ora mostra "[email protetta]" e decodifica l'indirizzo con JavaScript (attributi `data-u`/`data-d`). Quindi:
+- `/biblioteca` non mostra più l'email;
+- i contatti del dott. Htet mostrano il segnaposto;
+- il test live della biblioteca fallisce.
+
+Non ho modificato il test: i vincoli dell'audit vietano di indebolire i test, quindi serve una tua decisione.
+
+**Opzioni**
+
+- **A. Lasciare così:** niente email in `/biblioteca`, segnaposto nei contatti. Il test live va adeguato.
+- **B. Decodificare gli attributi** in `sources.py`. Si recupera l'email, ma la soluzione è fragile e aggira una protezione anti-spam voluta dal sito.
+- **C. Indirizzi fissi in `data.py`**, come già si fa per il dott. Marzo (`MARZO_CONTATTI`): li copi a mano dal sito e sostituiscono "[email protetta]".
+- **D. Togliere solo il segnaposto** dai contatti.
+
+**Rischi**
+- C va aggiornata a mano se gli indirizzi cambiano.
+- B può rompersi senza preavviso.
+
+**Raccomandazione:** C, e adeguare il test live di conseguenza.
+
+### UX-05: disiscrizione dalla notifica (Media)
+
+**Problema.** Qualsiasi messaggio iscrive la chat alla notifica e non esiste un comando per uscire. Il chat_id è un dato personale.
+
+**Opzioni**
+- **A.** Aggiungere un comando `/stop` che toglie la chat da `subscribers.json`, e citarlo nel messaggio di `/start`.
+- **B.** Iscrivere solo con `/start`.
+- **C.** Lasciare così: chi blocca il bot viene rimosso alla notifica successiva.
+
+**Rischi.** A e B cambiano comandi e testi, quindi va aggiornato lo snapshot. B cambia l'esperienza attuale.
+
+**Raccomandazione:** A, con una riga informativa sulla privacy in `/start`.
+
+### UX-06: gruppi e canali (Media)
+
+**Problema.** Nessun handler è limitato alle chat private. Se il bot è amministratore di un gruppo, cancella i messaggi dei membri e iscrive il gruppo.
+
+**Opzioni**
+- **A.** Aggiungere `filters.ChatType.PRIVATE` a tutti gli handler.
+- **B.** In BotFather, `/setjoingroups` → Disable: impedisce di aggiungere il bot ai gruppi, senza toccare il codice.
+- **C.** Lasciare così.
+
+**Rischi.** Se oggi qualcuno usa il bot in un gruppo, con A o B lo perderebbe. I gruppi hanno chat_id negativo: puoi verificarlo con `python3 -c "import json; print([c for c in json.load(open('subscribers.json')) if int(c) < 0])"`.
+
+**Raccomandazione:** B subito, poi A come ulteriore difesa.
+
+### UX-02: `/medico` senza uscita in caso di errore (Bassa)
+
+**Opzioni**
+- **A.** In `handlers.py:177`, inviare `MSG_ERRORE_MEDICO` con `CAMBIA_MEDICO_KEYBOARD` invece di `COMMANDS_KEYBOARD`. È una riga e la tastiera dei comandi resta, perché è persistente.
+- **B.** Lasciare così.
+
+**Rischi.** Con A il messaggio di errore mostra un bottone in più.
+
+**Raccomandazione:** A.
+
+### UX-04: `/help` e menu dei comandi (Bassa)
+
+**Opzioni**
+- **A.** Aggiungere `/help` con lo stesso elenco di `/start`.
+- **B.** Lasciare così: `/help` viene cancellato e compare il promemoria.
+
+In entrambi i casi, controlla in BotFather (`/setcommands`) che il menu elenchi i 4 comandi.
+
+**Rischi.** A aggiunge un comando visibile.
+
+**Raccomandazione:** A, più il controllo del menu.
+
+### UX-07: orari della biblioteca senza minuti (Bassa)
+
+**Opzioni**
+- **A.** Accettare anche "dalle 9 alle 12". C'è il rischio di leggere come orari altri numeri nella stessa voce.
+- **B.** Lasciare così: oggi la pagina usa i minuti e il README ora documenta il limite.
+
+**Raccomandazione:** B. Passare ad A solo se il Comune cambia formato.
+
+### DAT-03: giorni festivi (Bassa)
+
+**Opzioni**
+- **A.** Aggiungere a `data.py` un elenco dei giorni di chiusura (festività nazionali più Pasquetta, calcolata). In quei giorni `/ecocentro` risponde "CHIUSO".
+- **B.** Aggiungere "(salvo festivi)" al messaggio.
+- **C.** Lasciare così.
+
+**Rischi.** A richiede di conoscere le regole reali dell'ecocentro, cioè dati del Comune. B cambia un testo.
+
+**Raccomandazione:** verifica con il Comune. Se l'ecocentro chiude nei festivi, scegli A.
+
+### SEC-01: dati personali nei log e permessi dei file (Bassa)
+
+**Opzioni**
+- **A.** Togliere la scelta del medico dalla riga di log di `handlers.py:164`.
+- **B.** Pseudonimizzare il chat_id nei log, per esempio con un hash. Si perde però la possibilità di ritrovare la chat in fase di diagnosi.
+- **C.** Restringere i permessi:
+  - `UMask=0077` nella unit systemd;
+  - `chmod 600 subscribers.json medici_utenti.json`;
+  - `chmod 700 logs`.
+
+**Rischi.** C può impedire la lettura ad altri utenti, per esempio a uno script di backup.
+
+**Raccomandazione:** C più A. B solo se servono requisiti di privacy più stretti.
