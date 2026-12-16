@@ -1159,7 +1159,6 @@ class TestTrashBot(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calendario, {"05-01-26": ["CARTA"]})
 
     def test_repository_data_files_are_in_place(self):
-        import re
         self.assertTrue(os.path.isfile(os.path.join(PROJECT_DIR, "data", "doctors", "marzo.pdf")))
 
         # Il calendario versionato è dove lo cerca il bot con "calendar_file": "2026.json"
