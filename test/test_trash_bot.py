@@ -122,6 +122,35 @@ def describe_markup(markup):
     return [[b.text for b in riga] for riga in markup.keyboard]
 
 
+def testo_visibile_markdown(testo):
+    """Testo che Telegram mostra per un messaggio con parse_mode="Markdown" (versione 1).
+
+    Regole della documentazione della Bot API (https://core.telegram.org/bots/api#markdown-style):
+    fuori dalle entità "\\" fa l'escape di _ * ` [; dentro un'entità l'escape non vale e l'entità
+    finisce al primo delimitatore uguale ("use _snake_\\__case_ for italic snake_case").
+    Solleva ValueError dove Telegram rifiuterebbe il messaggio ("Can't parse entities").
+    I link [testo](url) non sono usati dal bot: qui una "[" senza escape è un errore.
+    """
+    visibile, i = [], 0
+    while i < len(testo):
+        c = testo[i]
+        if c == "\\" and testo[i + 1:i + 2] in ("_", "*", "`", "["):
+            visibile.append(testo[i + 1])
+            i += 2
+        elif c in "_*`":
+            fine = testo.find(c, i + 1)
+            if fine == -1:
+                raise ValueError(f"Can't find end of the entity starting at offset {i}: {testo!r}")
+            visibile.append(testo[i + 1:fine])
+            i = fine + 1
+        elif c == "[":
+            raise ValueError(f"'[' senza escape alla posizione {i}: {testo!r}")
+        else:
+            visibile.append(c)
+            i += 1
+    return "".join(visibile)
+
+
 def fake_datetime(fixed):
     """Sostituto di datetime con now() fisso (ma con lo stesso comportamento per il resto)."""
     class FakeDatetime(datetime):
@@ -1183,6 +1212,48 @@ class TestTrashBot(unittest.IsolatedAsyncioTestCase):
             else:
                 risultati[nome] = await self.record_scenario(funzione, giorno)
         return risultati
+
+    # --- Markdown dei testi dinamici (UX-01) ---
+
+    def test_markdown_parser_follows_telegram_rules(self):
+        # Esempi della documentazione della Bot API
+        self.assertEqual(testo_visibile_markdown(r"_snake_\__case_"), "snake_case")
+        self.assertEqual(testo_visibile_markdown(r"*2*\**2=4*"), "2*2=4")
+        with self.assertRaises(ValueError):
+            testo_visibile_markdown("_a_b_")
+
+    async def test_all_markdown_messages_parse(self):
+        risultati = await self.collect_all_scenarios()
+        for nome, chiamate in risultati.items():
+            for chiamata in chiamate:
+                if chiamata["parse_mode"] == "Markdown":
+                    with self.subTest(scenario=nome):
+                        testo_visibile_markdown(chiamata["testo"])
+
+    def test_dynamic_text_inside_bold_and_italic(self):
+        # Dentro *...* e _..._ escape_markdown non basta: "_" chiude il corsivo, "\*" resta visibile
+        messaggio, _ = messages.format_medico_message(
+            "htet", data.MARZO_STUDI, ["Ricette: dott_newin@gmail.com", "Tel. 0331*956405"], "Lunedì")
+        visibile = testo_visibile_markdown(messaggio)
+        self.assertIn("ℹ️ Ricette: dott_newin@gmail.com\n", visibile)
+        self.assertIn("ℹ️ Tel. 0331*956405\n", visibile)
+
+        trash = testo_visibile_markdown(messages.format_trash_message(["RAEE * piccoli"]))
+        self.assertIn("• 🔹 RAEE * piccoli\n", trash)
+
+        info = {"orari": {}, "sede": None, "telefono": None, "email": None, "aggiornamento": "18_02_2026 [rev*2]"}
+        biblioteca = testo_visibile_markdown(messages.format_biblioteca_message(info, "Lunedì"))
+        self.assertTrue(biblioteca.endswith("Orari aggiornati al 18_02_2026 [rev*2]"))
+
+    async def test_htet_contact_with_underscore_is_sent_correctly(self):
+        # Basta un indirizzo con "_" sulla pagina del Comune perché Telegram rifiuti il messaggio
+        storage.medici_utenti = {"42": "htet"}
+        pagina = HTET_HTML.replace("dott.newin@gmail.com", "dott_newin@gmail.com")
+        with patch("urllib.request.urlopen", fake_urlopen(pagina)), \
+             patch.object(utils, "datetime", fake_datetime(datetime(2026, 1, 6, 10, 0))):
+            await handlers.send_medico_hours(self.make_update(), self.context)
+
+        self.assertIn("dott_newin@gmail.com", testo_visibile_markdown(self.sent_texts()[0]))
 
     async def test_exact_message_texts(self):
         risultati = await self.collect_all_scenarios()
