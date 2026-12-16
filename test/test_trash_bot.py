@@ -13,7 +13,9 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+import urllib.request
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -22,6 +24,7 @@ from telegram.ext import Application
 
 # Il bot legge config.json e scrive log e file JSON nella cartella corrente:
 # lavoriamo in una cartella temporanea per non toccare i file veri.
+URLOPEN_VERO = urllib.request.urlopen  # solo per i test live: negli altri la rete è disattivata (vedi setUp)
 PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TEST_DIR = tempfile.mkdtemp(prefix="trash_bot_test_")
 CALENDARIO = {
@@ -144,7 +147,13 @@ class TestTrashBot(unittest.IsolatedAsyncioTestCase):
         sources.calendar_data = dict(CALENDARIO)
         web._page_cache.clear()
         web._page_cache_locks.clear()
+        web._aggiornamenti.clear()
         web.RETRY_DELAY = 0
+        # Nessun test usa la rete per sbaglio (per esempio un aggiornamento in background che
+        # parte dopo la fine di un patch): senza un patch esplicito il download fallisce
+        rete_disattivata = patch("urllib.request.urlopen", side_effect=OSError("rete disattivata nei test"))
+        rete_disattivata.start()
+        self.addCleanup(rete_disattivata.stop)
         for nome in (web.PAGE_CACHE_FILE,):
             if os.path.exists(nome):
                 os.remove(nome)
@@ -504,7 +513,8 @@ class TestTrashBot(unittest.IsolatedAsyncioTestCase):
 
     @unittest.skipUnless(os.environ.get("RUN_LIVE_TESTS"), "imposta RUN_LIVE_TESTS=1 per usare la pagina reale")
     def test_fetch_medico_info_live_page(self):
-        studi, contatti = sources.fetch_medico_info()
+        with patch("urllib.request.urlopen", URLOPEN_VERO):
+            studi, contatti = sources.fetch_medico_info()
         self.assertTrue(studi)
         self.assertTrue(all(s["orari"] for s in studi))
         self.assertTrue(contatti)
@@ -660,7 +670,8 @@ class TestTrashBot(unittest.IsolatedAsyncioTestCase):
 
     @unittest.skipUnless(os.environ.get("RUN_LIVE_TESTS"), "imposta RUN_LIVE_TESTS=1 per usare la pagina reale")
     def test_fetch_biblioteca_info_live_page(self):
-        info = sources.fetch_biblioteca_info()
+        with patch("urllib.request.urlopen", URLOPEN_VERO):
+            info = sources.fetch_biblioteca_info()
         self.assertTrue(info["orari"])
         self.assertIsNotNone(info["email"])
 
@@ -725,6 +736,7 @@ class TestTrashBot(unittest.IsolatedAsyncioTestCase):
             istante, valore = web._page_cache["biblioteca"]
             web._page_cache["biblioteca"] = (istante - web.PAGE_CACHE_TTL - 1, valore)
             await web.get_cached("biblioteca", sources.fetch_biblioteca_info)
+            await self.attendi_aggiornamenti_in_background()
 
         self.assertEqual(urlopen.call_count, 2)
 
@@ -736,6 +748,8 @@ class TestTrashBot(unittest.IsolatedAsyncioTestCase):
 
         with patch("urllib.request.urlopen", side_effect=OSError("rete assente")):
             self.assertEqual(await web.get_cached("biblioteca", sources.fetch_biblioteca_info), valido)
+            await self.attendi_aggiornamenti_in_background()
+        self.assertEqual(web._page_cache["biblioteca"][1], valido)
 
     async def test_cache_without_copy_propagates_error(self):
         with patch("urllib.request.urlopen", side_effect=OSError("rete assente")) as urlopen:
@@ -766,6 +780,9 @@ class TestTrashBot(unittest.IsolatedAsyncioTestCase):
         with patch("urllib.request.urlopen", side_effect=self.http_500()) as urlopen:
             self.assertEqual(await web.get_cached("biblioteca", sources.fetch_biblioteca_info), valido)
             self.assertEqual(await web.get_cached("biblioteca", sources.fetch_biblioteca_info), valido)
+            await self.attendi_aggiornamenti_in_background()
+            self.assertEqual(await web.get_cached("biblioteca", sources.fetch_biblioteca_info), valido)
+            await self.attendi_aggiornamenti_in_background()
 
         # Un solo tentativo, e nei minuti successivi il sito non viene ricontattato
         self.assertEqual(urlopen.call_count, 1)
@@ -796,6 +813,93 @@ class TestTrashBot(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Lunedì", info["orari"])
         with open(web.PAGE_CACHE_FILE) as f:
             self.assertIn("biblioteca", json.load(f))
+
+    # --- Copia scaduta: risposta subito, download in background (ASY-01) ---
+
+    async def attendi_aggiornamenti_in_background(self):
+        """Aspetta i download partiti in background, da chiamare dentro il patch della rete."""
+        await asyncio.gather(*list(web._aggiornamenti.values()))
+
+    def scadi_copia(self, nome, secondi_oltre_ttl=1):
+        istante, valore = web._page_cache[nome]
+        web._page_cache[nome] = (istante - web.PAGE_CACHE_TTL - secondi_oltre_ttl, valore)
+
+    @staticmethod
+    def sito_bloccato(pagina):
+        """Sito del Comune che risponde solo dopo sblocca.set(), per simularne la lentezza."""
+        sblocca = threading.Event()
+        risposta = fake_urlopen(pagina).return_value
+
+        def urlopen(*args, **kwargs):
+            sblocca.wait(2)
+            return risposta
+        return urlopen, sblocca
+
+    BIBLIOTECA_HTML_NUOVA = BIBLIOTECA_HTML.replace(
+        "<li>Mercoled&igrave; dalle 15:00 alle 18:00</li>", "<li>Mercoled&igrave; dalle 16:00 alle 19:00</li>")
+
+    async def test_expired_copy_is_served_without_waiting_for_the_site(self):
+        with patch("urllib.request.urlopen", fake_urlopen(BIBLIOTECA_HTML)):
+            vecchia = await web.get_cached("biblioteca", sources.fetch_biblioteca_info)
+        self.scadi_copia("biblioteca")
+
+        sito_lento, sblocca = self.sito_bloccato(self.BIBLIOTECA_HTML_NUOVA)
+        with patch("urllib.request.urlopen", side_effect=sito_lento) as urlopen:
+            # Prima della correzione la richiesta aspettava il sito: qui scadrebbe il timeout
+            valore = await asyncio.wait_for(web.get_cached("biblioteca", sources.fetch_biblioteca_info), timeout=1)
+            self.assertEqual(valore, vecchia)
+            sblocca.set()
+            await self.attendi_aggiornamenti_in_background()
+
+        self.assertEqual(urlopen.call_count, 1)
+        self.assertEqual(web._page_cache["biblioteca"][1]["orari"]["Mercoledì"], ["16:00 - 19:00"])
+        with open(web.PAGE_CACHE_FILE, encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["biblioteca"]["orari"]["Mercoledì"], ["16:00 - 19:00"])
+
+    async def test_biblioteca_answers_immediately_when_site_is_slow(self):
+        with patch("urllib.request.urlopen", fake_urlopen(BIBLIOTECA_HTML)):
+            await web.get_cached("biblioteca", sources.fetch_biblioteca_info)
+        self.scadi_copia("biblioteca")
+
+        update = self.make_update()
+        sito_lento, sblocca = self.sito_bloccato(self.BIBLIOTECA_HTML_NUOVA)
+        with patch("urllib.request.urlopen", side_effect=sito_lento), \
+             patch.object(utils, "datetime", fake_datetime(datetime(2026, 1, 7, 10, 0))):  # mercoledì
+            await asyncio.wait_for(handlers.send_biblioteca_hours(update, self.context), timeout=1)
+            sblocca.set()
+            await self.attendi_aggiornamenti_in_background()
+
+        self.assertIn("🕒 15:00 - 18:00", update.message.reply_text.call_args.args[0])
+
+    async def test_concurrent_requests_on_expired_copy_download_once(self):
+        urlopen = fake_urlopen(BIBLIOTECA_HTML)
+        with patch("urllib.request.urlopen", urlopen):
+            await web.get_cached("biblioteca", sources.fetch_biblioteca_info)
+            self.scadi_copia("biblioteca")
+            await asyncio.gather(*(web.get_cached("biblioteca", sources.fetch_biblioteca_info) for _ in range(5)))
+            await self.attendi_aggiornamenti_in_background()
+
+        self.assertEqual(urlopen.call_count, 2)  # il primo download e un solo aggiornamento
+
+    async def test_copy_older_than_stale_max_age_waits_for_fresh_page(self):
+        # Oltre STALE_MAX_AGE la copia è troppo vecchia per mostrarla senza prima riprovare il sito
+        with patch("urllib.request.urlopen", fake_urlopen(BIBLIOTECA_HTML)):
+            await web.get_cached("biblioteca", sources.fetch_biblioteca_info)
+        self.scadi_copia("biblioteca", secondi_oltre_ttl=web.STALE_MAX_AGE)
+
+        with patch("urllib.request.urlopen", fake_urlopen(self.BIBLIOTECA_HTML_NUOVA)):
+            info = await web.get_cached("biblioteca", sources.fetch_biblioteca_info)
+
+        self.assertEqual(info["orari"]["Mercoledì"], ["16:00 - 19:00"])
+        self.assertFalse(web._aggiornamenti)
+
+    async def test_copy_older_than_stale_max_age_is_still_used_if_site_is_down(self):
+        with patch("urllib.request.urlopen", fake_urlopen(BIBLIOTECA_HTML)):
+            valido = await web.get_cached("biblioteca", sources.fetch_biblioteca_info)
+        self.scadi_copia("biblioteca", secondi_oltre_ttl=web.STALE_MAX_AGE)
+
+        with patch("urllib.request.urlopen", side_effect=self.http_500()):
+            self.assertEqual(await web.get_cached("biblioteca", sources.fetch_biblioteca_info), valido)
 
     async def test_error_handler_logs_exception(self):
         try:
