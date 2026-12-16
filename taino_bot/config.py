@@ -27,7 +27,8 @@ def load_config():
     Se manca un campo obbligatorio l'avvio si ferma con un errore chiaro, scritto anche nel log del bot.
     """
     try:
-        with open(data_path('config.json'), 'r') as f:
+        # File scritti a mano: UTF-8 qualunque sia la codifica di sistema, con o senza BOM (editor di Windows)
+        with open(data_path('config.json'), 'r', encoding='utf-8-sig') as f:
             config = json.load(f)
         logger.info("Configurazione caricata con successo.")
         if os.environ.get('TELEGRAM_TOKEN'):
@@ -39,7 +40,7 @@ def load_config():
             raise ValueError("Campo \"calendar_file\" mancante in config.json")
 
         percorso_calendario = calendar_path(config['calendar_file'])
-        with open(percorso_calendario, 'r') as f:
+        with open(percorso_calendario, 'r', encoding='utf-8-sig') as f:
             calendar = json.load(f)
         logger.info(f"Calendario caricato da {percorso_calendario}.")
 

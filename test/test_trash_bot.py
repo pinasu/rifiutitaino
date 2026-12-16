@@ -1127,6 +1127,37 @@ class TestTrashBot(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(cfg["token"], "999:ENV")
         self.assertEqual(calendario, {"05-01-26": ["CARTA"]})
 
+    def test_calendar_with_accents_is_read_as_utf8_with_any_system_encoding(self):
+        # Il calendario si scrive a mano in UTF-8: deve leggersi uguale anche dove la codifica di
+        # sistema non è UTF-8 (Windows cp1252, locale C). Qui si forza ASCII nel processo figlio (DEP-01)
+        cartella = self.make_data_dir("2026.json", "data/trash/2026.json")
+        atteso = {"05-01-26": ["CARTA", "RACCOLTA STRAORDINARIA - CITTÀ"]}
+        with open(os.path.join(cartella, "data", "trash", "2026.json"), "w", encoding="utf-8") as f:
+            json.dump(atteso, f, ensure_ascii=False)
+
+        codice = (f"import json, sys; sys.path.insert(0, {PROJECT_DIR!r}); from taino_bot import config; "
+                  "print(json.dumps(config.load_config()[1]))")
+        ambiente = dict(os.environ, BOT_DATA_DIR=cartella, LC_ALL="C", LANG="C", PYTHONUTF8="0", PYTHONCOERCECLOCALE="0")
+        risultato = subprocess.run([sys.executable, "-c", codice], cwd=cartella, env=ambiente, capture_output=True, text=True)
+
+        self.assertEqual(risultato.returncode, 0, risultato.stderr)
+        self.assertEqual(json.loads(risultato.stdout), atteso)
+
+    def test_config_and_calendar_saved_with_bom_are_read(self):
+        # Alcuni editor di Windows salvano "UTF-8 con BOM": json.load lo rifiuta se non si usa utf-8-sig
+        cartella = self.make_data_dir("2026.json", "data/trash/2026.json")
+        for nome in ("config.json", os.path.join("data", "trash", "2026.json")):
+            percorso = os.path.join(cartella, nome)
+            with open(percorso, encoding="utf-8") as f:
+                contenuto = f.read()
+            with open(percorso, "w", encoding="utf-8-sig") as f:
+                f.write(contenuto)
+
+        with patch.dict(os.environ, {"BOT_DATA_DIR": cartella}):
+            cfg, calendario = config.load_config()
+        self.assertEqual(cfg["calendar_file"], "2026.json")
+        self.assertEqual(calendario, {"05-01-26": ["CARTA"]})
+
     def test_repository_data_files_are_in_place(self):
         import re
         self.assertTrue(os.path.isfile(os.path.join(PROJECT_DIR, "data", "doctors", "marzo.pdf")))
