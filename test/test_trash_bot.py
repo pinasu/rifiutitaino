@@ -1319,9 +1319,9 @@ class TestTrashBot(unittest.IsolatedAsyncioTestCase):
     def test_dynamic_text_inside_bold_and_italic(self):
         # Dentro *...* e _..._ escape_markdown non basta: "_" chiude il corsivo, "\*" resta visibile
         messaggio, _ = messages.format_medico_message(
-            "htet", data.MARZO_STUDI, ["Ricette: dott_newin@gmail.com", "Tel. 0331*956405"], "Lunedì")
+            "htet", data.MARZO_STUDI, ["Ricette: dott_newin@example.org", "Tel. 0331*956405"], "Lunedì")
         visibile = testo_visibile_markdown(messaggio)
-        self.assertIn("ℹ️ Ricette: dott_newin@gmail.com\n", visibile)
+        self.assertIn("ℹ️ Ricette: dott_newin@example.org\n", visibile)
         self.assertIn("ℹ️ Tel. 0331*956405\n", visibile)
 
         trash = testo_visibile_markdown(messages.format_trash_message(["RAEE * piccoli"]))
@@ -1334,12 +1334,12 @@ class TestTrashBot(unittest.IsolatedAsyncioTestCase):
     async def test_htet_contact_with_underscore_is_sent_correctly(self):
         # Basta un indirizzo con "_" sulla pagina del Comune perché Telegram rifiuti il messaggio
         storage.medici_utenti = {"42": "htet"}
-        pagina = HTET_HTML.replace("dott.newin@gmail.com", "dott_newin@gmail.com")
+        pagina = HTET_HTML.replace("dott.newin@gmail.com", "dott_newin@example.org")
         with patch("urllib.request.urlopen", fake_urlopen(pagina)), \
              patch.object(utils, "datetime", fake_datetime(datetime(2026, 1, 6, 10, 0))):
             await handlers.send_medico_hours(self.make_update(), self.context)
 
-        self.assertIn("dott_newin@gmail.com", testo_visibile_markdown(self.sent_texts()[0]))
+        self.assertIn("dott_newin@example.org", testo_visibile_markdown(self.sent_texts()[0]))
 
     async def test_exact_message_texts(self):
         risultati = await self.collect_all_scenarios()
