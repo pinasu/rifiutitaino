@@ -1,0 +1,5 @@
+# Nel repository i file di testo hanno sempre fine riga LF, qualunque sia la configurazione di Git
+# (Windows con core.autocrlf, WSL senza): niente commit con CRLF e niente file "modificati" solo per
+# i fine riga. Dopo aver aggiunto questo file: git add --renormalize .  (non cambia i contenuti)
+* text=auto
+*.pdf binary
