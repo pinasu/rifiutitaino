@@ -196,6 +196,8 @@ Il bot cerca la data di **domani**, perché i rifiuti si espongono la sera prima
 
 I calendari stanno in `data/trash/` e il bot li cerca solo lì: in `calendar_file` conta solo il nome del file (`"2026.json"` e `"data/trash/2026.json"` indicano lo stesso file). **Ogni anno** va creato il nuovo file (per esempio `data/trash/2027.json`) e aggiornato `calendar_file` in `config.json` (es. `"2027.json"`). Il bot legge un solo file e solo all'avvio: il nuovo file deve contenere anche le date dell'anno in corso che devono ancora arrivare (per esempio quelle di dicembre), altrimenti dal riavvio a fine anno `/trash` non le trova. In alternativa si cambia file il 31/12 prima delle 20:00.
 
+Il calendario di Taino è pubblicato dalla Convenzione rifiuti Sesto Calende, che gestisce la raccolta: pagina <https://www.convenzionerifiutisesto.it/taino/Calendario>, con il PDF stampato scaricabile dalla stessa pagina. Sito e PDF possono non coincidere (succede per la fine di dicembre 2026): in quel caso chiedi al numero verde del consorzio quale vale.
+
 ### Struttura del progetto
 
 ```
@@ -219,7 +221,8 @@ rifiutitaino/
 │   ├── doctors/
 │   │   └── marzo.pdf   # Volantino con gli orari della dr. Marzo
 │   └── trash/
-│       └── 2026.json   # Calendario della raccolta dell'anno corrente
+│       ├── 2026.json   # Calendario della raccolta 2026
+│       └── 2027.json   # Calendario 2027, con anche tutte le date del 2026
 ├── test/
 │   ├── test_trash_bot.py  # Test automatici del bot
 │   └── snapshots/         # Testi attesi dei messaggi
