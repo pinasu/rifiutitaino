@@ -1,5 +1,4 @@
 """Avvio del bot: carica configurazione e dati, registra handler e notifica serale, avvia il polling."""
-import os
 from datetime import time
 
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, MessageHandler, filters
@@ -51,8 +50,8 @@ def main():
     storage.subscribers = storage.load_subscribers()
     storage.medici_utenti = storage.load_medici_utenti()
 
-    os.environ['TZ'] = 'Europe/Rome'
-
+    # Il fuso di Roma è esplicito dove conta (utils.adesso, orario della notifica serale);
+    # i log usano l'ora di sistema (sul Raspberry: timedatectl set-timezone Europe/Rome)
     logger.info("Avvio del bot...")
     application = build_application(config)
     logger.info("Bot configurato e pronto.")
