@@ -9,6 +9,7 @@ Per provare anche il parsing sulla pagina reale del Comune:
 """
 import asyncio
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -1000,6 +1001,17 @@ class TestTrashBot(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(os.path.isabs(handler.baseFilename))
         self.assertTrue(os.path.exists(os.path.join("logs", "bot_2030-01-01.log")))
+
+    def test_bot_token_never_logged_by_httpx(self):
+        # httpx scrive a livello INFO l'URL di ogni chiamata, e per Telegram l'URL contiene il token:
+        # anche abilitando INFO/DEBUG su tutti i log (es. per indagare la lentezza) non deve comparire
+        logs.setup_logging(config.data_path("logs"))
+        radice = logging.getLogger()
+        self.addCleanup(radice.setLevel, radice.level)
+        radice.setLevel(logging.DEBUG)
+
+        self.assertFalse(logging.getLogger("httpx").isEnabledFor(logging.INFO))
+        self.assertTrue(logging.getLogger("httpx").isEnabledFor(logging.WARNING))
 
     def test_old_logs_are_deleted_on_day_change(self):
         vecchio = os.path.join("logs", "bot_2029-12-01.log")

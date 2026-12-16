@@ -48,6 +48,9 @@ class DailyLogHandler(logging.FileHandler):
 
 
 def setup_logging(log_dir):
+    # httpx scrive a livello INFO l'URL di ogni chiamata, che per Telegram contiene il token del bot:
+    # resta a WARNING anche se in futuro si abilita INFO/DEBUG su tutti i log
+    logging.getLogger('httpx').setLevel(logging.WARNING)
     if logger.handlers:
         return logger
     if not os.path.exists(log_dir):
