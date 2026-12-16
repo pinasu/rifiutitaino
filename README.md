@@ -194,7 +194,7 @@ Il calendario è un file JSON. Ogni chiave è una data in formato `GG-MM-AA` e i
 
 Il bot cerca la data di **domani**, perché i rifiuti si espongono la sera prima. Questi valori hanno un'icona dedicata: `UMIDO`, `CARTA`, `PLASTICA`, `VETRO E LATTINE`, `SECCO`. Qualsiasi altro valore viene mostrato con un'icona generica.
 
-I calendari stanno in `data/trash/` e il bot li cerca solo lì: in `calendar_file` conta solo il nome del file (`"2026.json"` e `"data/trash/2026.json"` indicano lo stesso file). **Ogni anno** va creato il nuovo file (per esempio `data/trash/2027.json`) e aggiornato `calendar_file` in `config.json` (es. `"2027.json"`).
+I calendari stanno in `data/trash/` e il bot li cerca solo lì: in `calendar_file` conta solo il nome del file (`"2026.json"` e `"data/trash/2026.json"` indicano lo stesso file). **Ogni anno** va creato il nuovo file (per esempio `data/trash/2027.json`) e aggiornato `calendar_file` in `config.json` (es. `"2027.json"`). Il bot legge un solo file e solo all'avvio: il nuovo file deve contenere anche le date dell'anno in corso che devono ancora arrivare (per esempio quelle di dicembre), altrimenti dal riavvio a fine anno `/trash` non le trova. In alternativa si cambia file il 31/12 prima delle 20:00.
 
 ### Struttura del progetto
 
