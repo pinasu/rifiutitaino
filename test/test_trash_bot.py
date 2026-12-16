@@ -1100,6 +1100,33 @@ class TestTrashBot(unittest.IsolatedAsyncioTestCase):
                 config.load_config()
         self.assertTrue(any("2027.json" in riga for riga in log.output))
 
+    def make_data_dir_with_config(self, contenuto_config):
+        cartella = self.make_data_dir("2026.json", "data/trash/2026.json")
+        with open(os.path.join(cartella, "config.json"), "w") as f:
+            json.dump(contenuto_config, f)
+        return cartella
+
+    def test_missing_token_or_calendar_file_fails_clearly(self):
+        # Prima: KeyError più avanti (token) o subito (calendar_file), senza una riga nel log del bot (DEP-05)
+        for contenuto, atteso in (({"calendar_file": "2026.json"}, "TELEGRAM_TOKEN"),
+                                  ({"token": "123:CAL"}, "calendar_file")):
+            with self.subTest(atteso=atteso):
+                cartella = self.make_data_dir_with_config(contenuto)
+                with patch.dict(os.environ, {"BOT_DATA_DIR": cartella}), \
+                     self.assertLogs("trash_bot", level="ERROR") as log:
+                    os.environ.pop("TELEGRAM_TOKEN", None)
+                    with self.assertRaises(ValueError):
+                        config.load_config()
+                self.assertTrue(any(atteso in riga for riga in log.output))
+
+    def test_token_only_in_environment(self):
+        # Configurazione consigliata dal README: token solo nell'EnvironmentFile di systemd
+        cartella = self.make_data_dir_with_config({"calendar_file": "2026.json"})
+        with patch.dict(os.environ, {"BOT_DATA_DIR": cartella, "TELEGRAM_TOKEN": "999:ENV"}):
+            cfg, calendario = config.load_config()
+        self.assertEqual(cfg["token"], "999:ENV")
+        self.assertEqual(calendario, {"05-01-26": ["CARTA"]})
+
     def test_repository_data_files_are_in_place(self):
         import re
         self.assertTrue(os.path.isfile(os.path.join(PROJECT_DIR, "data", "doctors", "marzo.pdf")))

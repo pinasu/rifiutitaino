@@ -24,6 +24,7 @@ def load_config():
     """Legge config.json e il calendario indicato al suo interno.
 
     Il token può arrivare anche dalla variabile d'ambiente TELEGRAM_TOKEN, che ha la precedenza.
+    Se manca un campo obbligatorio l'avvio si ferma con un errore chiaro, scritto anche nel log del bot.
     """
     try:
         with open(data_path('config.json'), 'r') as f:
@@ -32,6 +33,10 @@ def load_config():
         if os.environ.get('TELEGRAM_TOKEN'):
             config['token'] = os.environ['TELEGRAM_TOKEN']
             logger.info("Token letto dalla variabile d'ambiente TELEGRAM_TOKEN.")
+        if not config.get('token'):
+            raise ValueError("Token del bot mancante: imposta la variabile d'ambiente TELEGRAM_TOKEN o \"token\" in config.json")
+        if not config.get('calendar_file'):
+            raise ValueError("Campo \"calendar_file\" mancante in config.json")
 
         percorso_calendario = calendar_path(config['calendar_file'])
         with open(percorso_calendario, 'r') as f:
@@ -44,6 +49,10 @@ def load_config():
 
     except json.JSONDecodeError:
         logger.error("Errore nel parsing del file JSON.")
+        raise
+
+    except ValueError as e:  # dopo JSONDecodeError, che ne è una sottoclasse
+        logger.error(str(e))
         raise
 
     return config, calendar
