@@ -18,7 +18,7 @@ RETRY_AFTER_FAILURE = 5 * 60  # con il sito giù, per 5 minuti si usa la copia s
 RETRY_DELAY = 1  # secondi prima del secondo tentativo, quando non c'è nessuna copia
 _page_cache = {}        # nome -> (istante del download, risultato)
 _page_cache_locks = {}  # nome -> asyncio.Lock, per non scaricare due volte la stessa pagina in parallelo
-_aggiornamenti = {}     # nome -> asyncio.Task del download in background (il riferimento evita che il task sparisca)
+_aggiornamenti: dict[str, asyncio.Task] = {}  # nome -> asyncio.Task del download in background (il riferimento evita che il task sparisca)
 
 
 def fetch_page(url):

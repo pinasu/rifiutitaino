@@ -19,7 +19,7 @@ from .web import get_cached
 
 # chat_id -> asyncio.Lock: i messaggi ravvicinati di una chat (es. un album di foto) arrivano come
 # update elaborati in parallelo; senza lock ognuno lascerebbe in chat il proprio promemoria
-_hint_locks = {}
+_hint_locks: dict[int, asyncio.Lock] = {}
 
 
 async def send_trash_exposure(update: Update, context: ContextTypes.DEFAULT_TYPE):
