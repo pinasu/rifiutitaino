@@ -511,6 +511,37 @@ class TestTrashBot(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 sources.fetch_medico_info()
 
+    def test_fetch_medico_info_page_without_hours(self):
+        # La sezione c'è, ma gli orari non sono più riconoscibili (DAT-02): come per la biblioteca
+        # è un errore, non un medico che "non riceve"
+        senza_orari = HTET_HTML.split("<p>Orari Ambulatori")[0] + "<p>Orari in aggiornamento.</p></div>\n</div></div>"
+        formato_cambiato = HTET_HTML.replace("&igrave; -", "&igrave;:")  # "Martedì: 9.00/11.00 ..."
+        for nome, pagina in (("senza orari", senza_orari), ("formato cambiato", formato_cambiato)):
+            with self.subTest(pagina=nome), patch("urllib.request.urlopen", fake_urlopen(pagina)):
+                with self.assertRaises(ValueError):
+                    sources.fetch_medico_info()
+
+    async def test_htet_page_without_hours_keeps_last_valid_copy(self):
+        storage.medici_utenti = {"42": "htet"}
+        martedi = fake_datetime(datetime(2026, 1, 6, 10, 0))
+        with patch("urllib.request.urlopen", fake_urlopen(HTET_HTML)), patch.object(utils, "datetime", martedi):
+            await handlers.send_medico_hours(self.make_update(), self.context)
+        self.scadi_copia("medico_htet")
+
+        # La pagina cambia formato: l'aggiornamento non deve sostituire la copia valida
+        with patch("urllib.request.urlopen", fake_urlopen(HTET_HTML.replace("&igrave; -", "&igrave;:"))):
+            await web.get_cached("medico_htet", sources.fetch_medico_info)
+            await self.attendi_aggiornamenti_in_background()
+
+        self.context.bot.send_message.reset_mock()
+        with patch.object(utils, "datetime", martedi):
+            await handlers.send_medico_hours(self.make_update(), self.context)
+        self.assertIn("🕒 09:00 - 11:00 Ambulatorio", self.sent_texts()[0])
+        self.assertNotIn("non riceve", self.sent_texts()[0])
+        with open(web.PAGE_CACHE_FILE, encoding="utf-8") as f:
+            studi_su_disco, _ = json.load(f)["medico_htet"]
+        self.assertTrue(any(studio["orari"] for studio in studi_su_disco))
+
     @unittest.skipUnless(os.environ.get("RUN_LIVE_TESTS"), "imposta RUN_LIVE_TESTS=1 per usare la pagina reale")
     def test_fetch_medico_info_live_page(self):
         with patch("urllib.request.urlopen", URLOPEN_VERO):
