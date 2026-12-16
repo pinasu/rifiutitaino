@@ -12,13 +12,20 @@ Convenzione per `File:riga`: le righe si riferiscono al ramo finale. Per i probl
 
 - **Problemi corretti:** 13, ciascuno con un commit e una verifica: un test automatico per le correzioni al codice, comandi di controllo per configurazione e documentazione (sezione 2).
   - 5 sono di priorità Media, tra cui la causa della lentezza che si trova nel codice (ASY-01).
-- **Test:** la suite passa da 85 a 102 test, tutti verdi su Python 3.10, 3.11, 3.12 e 3.14 (2 saltati perché richiedono la rete). Nessun test che passava all'inizio ora fallisce.
+- **Test:** la suite passa da 85 a 103 test, tutti verdi su Python 3.10, 3.11, 3.12 e 3.14 (2 saltati perché richiedono la rete). Nessun test che passava all'inizio ora fallisce.
 - **Comportamento invariato:**
   - comandi, handler, callback, job, tastiere e testi;
   - formato dei dati e variabili d'ambiente.
   
   La mappa di confronto è nella sezione 3.2.
-- **Un solo problema di priorità Alta, ancora aperto (DAT-01):** il calendario della raccolta finisce il 31/12/2026, cioè tra 15 giorni, e manca quello del 2027. Non l'ho corretto perché servono i dati reali del Comune.
+- **Un solo problema di priorità Alta (DAT-01):** il calendario della raccolta finisce il 31/12/2026, cioè tra 15 giorni.
+  - **Il file del 2027 è pronto:** `data/trash/2027.json`, ricavato dal calendario ufficiale di Taino. Le due versioni pubblicate dal consorzio che gestisce la raccolta, PDF stampato e sito, coincidono al 100% sul 2027 (sezione 3.7).
+  - **Non è attivo.** Per usarlo va impostato `"calendar_file": "2027.json"` nel `config.json` del Raspberry e va riavviato il bot entro la sera del 31/12/2026. Contiene anche tutte le date del 2026, quindi si può attivare da subito.
+- **Da verificare entro il 29/12/2026 (DAT-05):** per la raccolta di fine dicembre le due fonti ufficiali non coincidono.
+  - Il calendario stampato, seguito dal bot, indica Umido, Carta e Plastica giovedì 31/12.
+  - Il sito del consorzio indica Carta e Plastica mercoledì 30/12.
+  
+  Serve una telefonata al consorzio.
 - **Lentezza:** nel codice la causa era il download delle pagine del Comune mentre l'utente aspettava. Riguarda solo /medico (dott. Htet) e /biblioteca. `/trash` ed `/ecocentro` fanno una sola chiamata a Telegram. Se anche questi sono lenti, la causa è fuori dal codice: rete, scheda SD o alimentazione del Raspberry, oppure due istanze del bot attive. I comandi per la diagnosi sono nella sezione 3.4.
 
 ### Stack
@@ -44,6 +51,7 @@ Convenzione per `File:riga`: le righe si riferiscono al ramo finale. Per i probl
 7. **UX-01.** Le regole del Markdown v1 vengono dalla documentazione della Bot API. Le ho verificate con un parser nei test, non sui server di Telegram.
 8. **Test live** (`RUN_LIVE_TESTS=1`). Li ho eseguiti una volta. Fanno solo letture (GET) delle pagine pubbliche del Comune, come il bot.
 9. **Strumenti.** ruff, mypy e pip-audit sono stati usati tramite `uvx`, senza aggiungerli al progetto.
+10. **Calendario 2027 (DAT-01).** Preparare il file non è una decisione sui dati: i dati vengono dalle fonti ufficiali, non li ho scelti io, e il file resta inattivo finché non cambi `calendar_file`. Quando le fonti non coincidono, come per il 30-31/12/2026 (DAT-05), lascio il calendario stampato, che è quello già usato in `2026.json`. Il PDF e la pagina del consorzio li ho scaricati con poche richieste GET, una al secondo.
 
 ### Aree senza problemi o non applicabili
 
@@ -75,7 +83,8 @@ Convenzione per `File:riga`: le righe si riferiscono al ramo finale. Per i probl
 
 | ID | Priorità | Area | File:riga | Problema e impatto | Stato |
 |---|---|---|---|---|---|
-| DAT-01 | Alta | Dati | `data/trash/2026.json:117`, `sources.py:13-29`, `handlers.py:96-102` | Il calendario finisce il 31-12-26 e manca quello del 2027. Dalla sera del 31/12/2026, `/trash` risponderà "Domani non c'è niente da esporre!" e la notifica delle 20:00 non partirà. Gli utenti non vengono avvisati: compare solo un avviso nel log. Mancano 15 giorni. | In sospeso |
+| DAT-01 | Alta | Dati | `data/trash/2026.json:117`, `sources.py:13-29`, `handlers.py:96-102` | Il calendario finisce il 31-12-26 e mancava quello del 2027. Dalla sera del 31/12/2026, `/trash` risponderà "Domani non c'è niente da esporre!" e la notifica delle 20:00 non partirà. Gli utenti non vengono avvisati: compare solo un avviso nel log. Mancano 15 giorni.<br>Ora `data/trash/2027.json` è pronto, verificato su due fonti ufficiali (sezione 3.7), ma resta da attivare in `config.json`. | In sospeso: file pronto (`3a8b2b2`), da attivare |
+| DAT-05 | Media | Dati | `data/trash/2026.json:117`, `data/trash/2027.json:117` | Per la settimana di fine anno le due fonti ufficiali del consorzio non coincidono:<br>• **calendario stampato** (PDF di agosto 2025), seguito da `2026.json`: Umido, Carta e Plastica giovedì 31/12;<br>• **sito del consorzio**: Carta e Plastica mercoledì 30/12, nessuna raccolta il 31/12 e nessun Umido.<br>Sul sito lo stesso spostamento al 30/12 compare anche per altri comuni con il giro del giovedì. Per esempio Travedona Monate e Ranco hanno il 31/12 nel PDF e il 30/12 sul sito. Sembra quindi una variazione successiva alla stampa, ma per Taino manca l'Umido e potrebbe essere un errore.<br>**Se vale il sito,** la sera del 29/12 il bot non avvisa e la sera del 30/12 indica il giorno sbagliato. Chi segue il bot perde la raccolta di carta e plastica della settimana. | In sospeso, entro il 29/12/2026 |
 | ASY-01 | Media | Async / prestazioni | `web.py:31-92` (29-55) | **Lentezza.** Nei casi seguenti `/medico` (Htet) e `/biblioteca` scaricavano la pagina del Comune mentre l'utente aspettava: cache scaduta (6 h), riavvio, sito lento. L'attesa arrivava a 15 s con una copia di riserva e a 31 s senza (2 tentativi da 15 s più 1 s di pausa). Chi chiedeva la stessa pagina nel frattempo restava in coda sullo stesso lock.<br>Ora una copia scaduta da meno di 24 h si usa subito e la pagina si riscarica in background.<br>**Resta un caso:** la prima richiesta dopo un riavvio aspetta ancora il download, perché la copia su disco non ha data. L'attesa arriva a 15 s solo se il sito non risponde. Per eliminarla bisognerebbe salvare la data nella copia, ma questo cambia il formato di `page_cache.json`. | Corretto (`733e6ef`) |
 | ASY-02 | Media | Async | `handlers.py:20-22, 56-77` (44-72) | Con `concurrent_updates`, i messaggi della stessa chat che arrivano insieme (album di foto, inoltri) erano elaborati in parallelo. Ognuno leggeva `chat_data` prima che gli altri lo aggiornassero, così in chat restavano più promemoria: 3 messaggi producevano 3 promemoria (riprodotto nei test). L'obiettivo era tenerne uno solo. | Corretto (`2669f81`) |
 | DAT-02 | Media | Dati | `sources.py:78-81` (32-78) | Se la pagina del medico cambia impaginazione e non contiene più orari, il bot rispondeva "Spiacente, oggi il medico non riceve" anche nei giorni di ricevimento. Inoltre sovrascriveva su disco l'ultima copia valida. | Corretto (`07c64af`) |
@@ -134,11 +143,12 @@ Convenzione per `File:riga`: le righe si riferiscono al ramo finale. Per i probl
 | `taino_bot/app.py` | Rimossa `os.environ['TZ']` | ARC-01 | `72f9be8` |
 | `taino_bot/logs.py` | Logger `httpx` fisso a WARNING | SEC-02 | `b93ea82` |
 | `taino_bot/config.py` | Token e `calendar_file` obbligatori; lettura in UTF-8, con o senza BOM | DEP-05, DEP-01 | `e1418c3`, `170864c` |
-| `test/test_trash_bot.py` | 17 test nuovi; rete bloccata nei test; rimosso import inutilizzato | tutti, ARC-02 | ogni commit di codice, `ae8f7e1`, `733ab3f` |
+| `test/test_trash_bot.py` | 18 test nuovi; rete bloccata nei test; rimosso import inutilizzato | tutti, ARC-02 | ogni commit di codice, `ae8f7e1`, `733ab3f`, `3a8b2b2` |
 | `.gitignore` | `venv/`, `.venv/`, `.env`, `*.env`, `*.tmp` | DEP-02 | `50b14f1` |
 | `.env.example` (nuovo) | Modello delle variabili d'ambiente, senza valori reali | DEP-04 | `50b14f1` |
 | `.gitattributes` (nuovo) | `* text=auto`: fine riga LF nel repository | DEP-03 | `4158b04` |
-| `README.md` | Allineato al codice; unit systemd completa; cambio di calendario a fine anno | DEP-06 | `6d8c292`, `028988d` |
+| `README.md` | Allineato al codice; unit systemd completa; cambio di calendario a fine anno; fonte ufficiale del calendario | DEP-06, DAT-01 | `6d8c292`, `028988d`, `bede654` |
+| `data/trash/2027.json` (nuovo) | Calendario 2027 dalle fonti ufficiali, preceduto da tutte le date di `2026.json` copiate senza modifiche. Non è attivo. | DAT-01 | `3a8b2b2` |
 | `AUDIT_REPORT.md` (nuovo) | Questo report | — | ultimo commit del ramo |
 
 **Test aggiunti** (ognuno falliva prima della correzione, salvo dove indicato):
@@ -155,9 +165,10 @@ Convenzione per `File:riga`: le righe si riferiscono al ramo finale. Per i probl
 | DEP-05 | `test_missing_token_or_calendar_file_fails_clearly` |
 | DEP-05 (protezione da regressioni) | `test_token_only_in_environment` |
 | DEP-01 | `test_calendar_with_accents_is_read_as_utf8_with_any_system_encoding`, `test_config_and_calendar_saved_with_bom_are_read` |
+| DAT-01 | `test_calendar_2027_also_contains_all_2026_dates`. Senza il file fallisce. Fallisce anche se manca una data di dicembre 2026 o se compare un rifiuto che il bot non conosce: l'ho provato modificando il file e poi l'ho ripristinato. |
 
 Nei test esistenti:
-- nessuna asserzione è stata tolta: sono passate da 189 a 224;
+- nessuna asserzione è stata tolta: sono passate da 189 a 230;
 - i tre test della cache ora aspettano anche l'aggiornamento in background e hanno più verifiche;
 - un blocco della rete in `setUp` fa fallire ogni download non simulato;
 - i due test live lo disattivano esplicitamente.
@@ -269,10 +280,10 @@ git show 733e6ef                                          # un singolo commit
 
 | Controllo | Partenza (`4675591`) | Finale |
 |---|---|---|
-| Suite, Python 3.12.3 | 85 test, OK (2 saltati) | 102 test, OK (2 saltati) |
-| Suite, Python 3.10, 3.11, 3.14 | 85 test, OK (2 saltati) | 102 test, OK (2 saltati) |
+| Suite, Python 3.12.3 | 85 test, OK (2 saltati) | 103 test, OK (2 saltati) |
+| Suite, Python 3.10, 3.11, 3.14 | 85 test, OK (2 saltati) | 103 test, OK (2 saltati) |
 | Suite, Python 3.9.25 | 2 errori in `test_calendar_is_read_from_data_trash` (`assertNoLogs` non esiste in 3.9) | gli stessi 2 errori, nessun altro; il bot funziona su 3.9 |
-| Suite con PTB 21.11.1 e PTB 22.8 | non eseguita | 102 test, OK (2 saltati) |
+| Suite con PTB 21.11.1 e PTB 22.8 | non eseguita | 103 test, OK (2 saltati) |
 | Test live (rete reale) | medico OK; biblioteca **FAIL** (`info["email"]` è None) | identico: è DAT-04, causato da una modifica del sito |
 | ruff, solo regole F (tutto il repository) | 1 errore (F401) | 0 errori |
 | ruff esteso (`taino_bot`, `trash_bot.py`) | 8 segnalazioni | le stesse 8 (sotto) |
@@ -316,7 +327,7 @@ git show 733e6ef                                          # un singolo commit
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
-.venv/bin/python -m unittest discover test        # atteso: Ran 102 tests ... OK (skipped=2)
+.venv/bin/python -m unittest discover test        # atteso: Ran 103 tests ... OK (skipped=2)
 ```
 
 Singole correzioni (ognuno è atteso OK):
@@ -330,6 +341,7 @@ Singole correzioni (ognuno è atteso OK):
 | SEC-02 | `.venv/bin/python -m unittest discover test -k never_logged` |
 | DEP-05 | `.venv/bin/python -m unittest discover test -k missing_token -k token_only` |
 | DEP-01 | `.venv/bin/python -m unittest discover test -k utf8 -k bom` |
+| DAT-01 | `.venv/bin/python -m unittest discover test -k calendar_2027` |
 
 **Su Telegram.** Puoi usare un bot di prova creato con BotFather (`/newbot`) e una cartella di prova. Non usare mai il token di produzione mentre il servizio è attivo: due processi in polling sullo stesso token vanno in conflitto. La cartella di prova deve contenere:
 - `config.json` con `{"calendar_file": "2026.json", "notifications": {"enabled": true, "time": "20:00"}}`;
@@ -375,7 +387,11 @@ vcgencmd get_throttled                                          # 0x0 = nessun s
 
 **Prima del deploy**
 
-1. Decidi le voci della sezione 4. La più urgente è DAT-01: serve il calendario 2027 entro la sera del 31/12/2026.
+1. Decidi le voci della sezione 4. Le più urgenti hanno una scadenza:
+   - DAT-05, telefonata al consorzio, entro il 29/12/2026;
+   - DAT-01, attivazione di `2027.json`, entro la sera del 31/12/2026.
+   
+   Se DAT-05 cambia il 30-31/12, correggi `2026.json` e `2027.json` prima del deploy (sezione 4).
 2. Rivedi il ramo con `git log --oneline 4675591..audit/ottimizzazione` e `git diff 4675591..audit/ottimizzazione`.
 3. Nella copia di lavoro principale, i 18 file modificati solo nei fine riga bloccherebbero il merge. Procedi così:
    1. controlla che non ci siano modifiche vere: `git diff --ignore-cr-at-eol --stat` deve essere vuoto;
@@ -398,16 +414,20 @@ vcgencmd get_throttled                                          # 0x0 = nessun s
 8. **Migrazioni:** nessuna. Non c'è database e i formati dei file JSON non cambiano, `page_cache.json` compreso.
 9. **Dipendenze:** `requirements.txt` non cambia, non c'è niente da installare.
 10. Ferma il servizio, aggiorna e riavvia: `sudo systemctl stop trash_bot`, poi `git pull`, poi `sudo systemctl start trash_bot`. Deve girare una sola istanza: non avviare `python trash_bot.py` a mano con lo stesso token.
+    
+    **Se approvi DAT-01:** prima di `start`, in `config.json` imposta `"calendar_file": "2027.json"`. Il file contiene anche tutte le date del 2026, quindi va bene da subito. Se il bot usa `BOT_DATA_DIR`, il file deve trovarsi in `$BOT_DATA_DIR/data/trash/`.
 11. Controlla l'avvio:
     - `systemctl status trash_bot` deve risultare `active (running)`;
     - `journalctl -u trash_bot -n 50 --no-pager` non deve mostrare traceback;
-    - `tail -n 20 logs/bot_$(date +%F).log` deve contenere "Configurazione caricata con successo.", "Calendario caricato da …", "⏰ Notifiche programmate per le 20:00 …" e "Bot configurato e pronto.".
+    - `tail -n 20 logs/bot_$(date +%F).log` deve contenere "Configurazione caricata con successo.", "Calendario caricato da …", "⏰ Notifiche programmate per le 20:00 …" e "Bot configurato e pronto.". Con DAT-01 attivato, la riga del calendario contiene `data/trash/2027.json`.
 12. Ritesta su Telegram (3.3, passi 1-11). La sera, cerca nel log le righe della notifica.
 13. Facoltativo: confronta la unit installata con quella del README usando `systemctl cat trash_bot`. Se manca `Restart=on-failure`, aggiungilo ed esegui `sudo systemctl daemon-reload`.
 
 **Ripristino**
 
 14. Esegui `sudo systemctl stop trash_bot && git checkout <commit annotato al punto 5> && sudo systemctl start trash_bot`. I file di dati sono compatibili nelle due direzioni: il backup serve solo se un file risulta danneggiato.
+    
+    **Se hai attivato `2027.json`:** il file non esiste nel commit di partenza e `git checkout` lo toglie, quindi senza di lui il bot non riparte. Copialo prima fuori dal repository, poi rimettilo in `data/trash/` dopo il checkout. Ho verificato che il codice di partenza `4675591` lo legge correttamente, anche con `LANG=C`, perché il file contiene solo caratteri ASCII.
 
 ### 3.6 Non verificato
 
@@ -416,7 +436,32 @@ vcgencmd get_throttled                                          # 0x0 = nessun s
 - **Questioni che dipendono da Telegram o da dati esterni:**
   - comportamento in gruppi e canali (UX-06);
   - orari reali nei giorni festivi (DAT-03);
-  - contenuto del calendario 2027 (DAT-01).
+  - quale delle due fonti ufficiali vale per il 30-31/12/2026 (DAT-05);
+  - variazioni al calendario 2027 pubblicate dopo il 16/12/2026: il file riflette le fonti a quella data (DAT-01).
+
+### 3.7 Calendario 2027: fonti e verifica (DAT-01, DAT-05)
+
+**Fonti.** La raccolta a Taino è gestita dalla Convenzione rifiuti Sesto Calende, raggiungibile anche dal sito del Comune. Il consorzio pubblica il calendario in due forme:
+- **PDF stampato:** `https://www.convenzionerifiutisesto.it/Media/DownloadCalendarioComune?comuneUrl=taino&anno=2027`, creato il 04/09/2026. Con `anno=2026` si ottiene quello del 2026, creato il 19/08/2025.
+- **Calendario del sito:** la pagina `https://www.convenzionerifiutisesto.it/taino/Calendario`, che carica i dati mese per mese da `/RaccolteDomicilio/LoadCalendarioMensile?comuneId=27&year=…&month=…`.
+
+**Verifica:**
+1. **PDF 2026 e `2026.json`.** L'estrazione automatica delle righe e delle "pillole" colorate dei rifiuti dal PDF 2026 è **identica a `2026.json`**: 105 date su 105, con gli stessi rifiuti. Quindi il metodo e la conversione dei nomi sono corretti.
+2. **Sito 2026.** Coincide su 103 date su 105. Le differenze sono due:
+   - il 30-31/12/2026 (DAT-05);
+   - il 02/01/2026, data già passata: sul sito manca la Carta.
+3. **Lettura del PDF 2027.** Il testo del calendario è convertito in tracciati, quindi ho ricavato le righe dalla griglia del PDF 2026, che ha lo stesso modello grafico. Due controlli lo confermano:
+   - le righe colorate sono esattamente le domeniche e i festivi nazionali, comprese Pasquetta (29/3) e Ognissanti (1/11);
+   - nessuna pillola cade fuori dalla griglia.
+4. **PDF 2027 e sito 2027:** sono **identici**. 104 date, cioè 52 lunedì e 52 giovedì. Ho controllato a vista anche l'immagine della pagina di marzo 2027.
+5. **Simulazione con il codice del bot** e `"calendar_file": "2027.json"`. Ho provato le sere del 16/12/26, del 29-31/12/26, del 3/1, del 6/1, del 28/3 e del 29-30/12/27: `/trash` dà le risposte attese, senza avvisi di calendario scaduto.
+6. **Codice di partenza.** `4675591` legge il file anche con `LANG=C` (sezione 3.5, ripristino).
+
+**Particolarità del 2027:**
+- la raccolta resta regolare a Pasquetta (lunedì 29/3: Umido, Vetro e lattine) e a Ognissanti (lunedì 1/11: Umido, Secco), come era già per Pasquetta 2026;
+- nessuna raccolta viene spostata per un festivo.
+
+Gli script di estrazione non sono nel repository, perché usano librerie che il bot non usa. Per il 2028 basta ripetere il confronto fra PDF e sito descritto qui.
 
 ## 4. Decisioni in sospeso
 
@@ -434,19 +479,39 @@ Il primo errore che gli utenti noteranno sarà alla vigilia della prima raccolta
 **Opzioni**
 
 - **A. Solo dati, senza modifiche al codice.**
-  1. Crea `data/trash/2027.json` dal calendario ufficiale del Comune, nello stesso formato (`"GG-MM-AA": ["UMIDO", ...]`).
-  2. Copia dentro anche le date del 2026 dal giorno del riavvio in poi: il modo più semplice è copiare tutte quelle di `2026.json`. Il bot legge un solo file, quindi se mancano le date di dicembre `/trash` sbaglia già prima di fine anno. Ora il README lo spiega.
-  3. Imposta `"calendar_file": "2027.json"` e riavvia, in un giorno qualsiasi prima del 31/12.
-  
-  Salvalo in UTF-8: grazie a DEP-01 ora va bene anche con BOM.
+  1. ~~Crea `data/trash/2027.json` dal calendario ufficiale, nello stesso formato (`"GG-MM-AA": ["UMIDO", ...]`).~~ **Fatto** (`3a8b2b2`), con le fonti e le verifiche della sezione 3.7.
+  2. ~~Copia dentro anche tutte le date di `2026.json`. Il bot legge un solo file, quindi se mancano le date di dicembre `/trash` sbaglia già prima di fine anno.~~ **Fatto:** un test controlla che siano tutte presenti e identiche.
+  3. **Resta da fare:** imposta `"calendar_file": "2027.json"` in `config.json` e riavvia, in un giorno qualsiasi prima della sera del 31/12. Meglio dopo aver chiarito DAT-05.
 - **B. Modifica al codice:** caricare tutti i file in `data/trash/`, così non serve più cambiare configurazione ogni anno.
 - **C. Modifica ai testi:** se la data di domani è oltre l'ultima del calendario, rispondere "⚠️ Calendario non ancora aggiornato" invece di "niente da esporre", e farlo notare anche all'amministratore.
 
 **Rischi**
-- A richiede i dati ufficiali, che non posso inventare. Senza di essi gli utenti leggeranno che non c'è niente da esporre e potrebbero non esporre i rifiuti.
+- Il file riflette le fonti al 16/12/2026. Il consorzio può pubblicare variazioni anche dopo la stampa (vedi DAT-05): andranno riportate a mano.
+- Senza l'attivazione, dalla sera del 31/12 gli utenti leggeranno che non c'è niente da esporre e potrebbero non esporre i rifiuti.
 - B e C cambiano il comportamento e lo snapshot dei testi.
 
-**Raccomandazione:** A subito. C prima della fine del 2027, così l'errore non resta silenzioso. B è facoltativa.
+**Raccomandazione:** A subito, che ora richiede solo il cambio di `config.json` e un riavvio. C prima della fine del 2027, così l'errore non resta silenzioso. B è facoltativa.
+
+### DAT-05: fine dicembre 2026, PDF e sito del consorzio non coincidono (Media, entro il 29/12/2026)
+
+**Problema.** Le due fonti ufficiali del consorzio danno indicazioni diverse per la settimana di fine anno:
+
+| Fonte | Mercoledì 30/12 | Giovedì 31/12 |
+|---|---|---|
+| Calendario stampato (PDF), usato da `2026.json` e `2027.json` | nessuna raccolta | Umido, Carta, Plastica |
+| Sito del consorzio | Carta, Plastica | nessuna raccolta |
+
+Sul sito lo spostamento al 30/12 compare per diversi comuni con il giro del giovedì. Per esempio Travedona Monate e Ranco hanno il 31/12 nel PDF e il 30/12 sul sito, con tutti i rifiuti del giorno. Sembra quindi una variazione successiva alla stampa. Per Taino però sul sito manca l'Umido, e la settimana resterebbe con una sola raccolta dell'umido: potrebbe essere un errore.
+
+**Opzioni**
+- **A. Lasciare il calendario stampato** (stato attuale).
+- **B. Seguire il sito.** In **entrambi** i file `data/trash/2026.json` e `data/trash/2027.json` sostituisci la riga `"31-12-26": ["UMIDO", "CARTA", "PLASTICA"]` con `"30-12-26": [...]`, indicando i rifiuti confermati dal consorzio. Poi esegui i test e riavvia il bot prima della sera del 29/12. Il test di DAT-01 segnala se i due file non coincidono più.
+
+**Rischi**
+- Con A, se vale il sito, la sera del 29/12 il bot non avvisa e la sera del 30/12 indica il giorno sbagliato. Chi lo segue perde la raccolta di carta e plastica della settimana.
+- Con B, se vale il PDF, il bot fa esporre carta e plastica un giorno prima e non ricorda l'umido del 31/12.
+
+**Raccomandazione:** chiama il numero verde del consorzio, 800.128064 (lunedì-sabato 8.30-18.30), o scrivi al WhatsApp 379 3783266. Chiedi in quale giorno si raccolgono Carta, Plastica e Umido quella settimana. Poi A o B di conseguenza, entro il 29/12.
 
 ### DAT-04: email nascoste dal sito del Comune (Media)
 
