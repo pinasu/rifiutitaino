@@ -10,12 +10,17 @@ from .data import GIORNI_IT, MARZO_CONTATTI, MARZO_STUDI, MEDICI
 from .logs import logger
 from .messages import (
     CAMBIA_MEDICO_KEYBOARD, COMMANDS_KEYBOARD, MSG_CAMBIA_MEDICO, MSG_DOMANDA_MEDICO, MSG_ERRORE_BIBLIOTECA,
-    MSG_ERRORE_MEDICO, MSG_HINT, MSG_HINT_NUOVO, MSG_ISCRIZIONE, MSG_START, format_biblioteca_message,
+    MSG_ERRORE_MEDICO, MSG_HINT, MSG_HINT_NUOVO, MSG_ISCRIZIONE, MSG_START, MSG_STOP, MSG_STOP_NON_ISCRITTO,
+    format_biblioteca_message,
     format_ecocentro_message, format_medico_message, format_medico_scelto, format_trash_message,
     medico_choice_keyboard
 )
 from .utils import adesso, chiave_domani
 from .web import get_cached
+
+# chat_id -> asyncio.Lock: i messaggi ravvicinati di una chat (es. un album di foto) arrivano come
+# update elaborati in parallelo; senza lock ognuno lascerebbe in chat il proprio promemoria
+_hint_locks: dict[int, asyncio.Lock] = {}
 
 
 async def send_trash_exposure(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -36,9 +41,22 @@ async def send_trash_exposure(update: Update, context: ContextTypes.DEFAULT_TYPE
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = update.effective_chat.id
     if storage.add_chat_id(chat_id):
-        logger.info(f"Aggiunto nuovo sottoscrittore da /start: {chat_id}")
+        logger.info(f"Aggiunto nuovo sottoscrittore da /start o /help: {chat_id}")
 
     await update.effective_message.reply_text(MSG_START, parse_mode="Markdown", reply_markup=COMMANDS_KEYBOARD)
+
+
+async def stop(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """UX-05: toglie la chat dagli iscritti alla notifica serale. Il medico scelto resta salvato."""
+    chat_id = update.effective_chat.id
+    if chat_id in storage.subscribers:
+        storage.remove_chat_id(chat_id)
+        testo = MSG_STOP
+        logger.info(f"Chat {chat_id} si è disiscritta con /stop")
+    else:
+        testo = MSG_STOP_NON_ISCRITTO
+
+    await update.effective_message.reply_text(testo, parse_mode="Markdown", reply_markup=COMMANDS_KEYBOARD)
 
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -49,27 +67,28 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """
     chat_id = update.effective_chat.id
 
-    if storage.add_chat_id(chat_id):
-        testo = MSG_HINT_NUOVO
-        logger.info(f"Aggiunto nuovo sottoscrittore da messaggio: {chat_id}")
-    else:
-        testo = MSG_HINT
+    async with _hint_locks.setdefault(chat_id, asyncio.Lock()):
+        if storage.add_chat_id(chat_id):
+            testo = MSG_HINT_NUOVO
+            logger.info(f"Aggiunto nuovo sottoscrittore da messaggio: {chat_id}")
+        else:
+            testo = MSG_HINT
 
-    # Le tre chiamate sono indipendenti: partono insieme, così l'utente aspetta un solo giro di rete
-    chiamate = [
-        delete_quietly(update.effective_message.delete(), f"Impossibile cancellare il messaggio di {chat_id}"),
-        context.bot.send_message(chat_id=chat_id, text=testo, parse_mode="Markdown", reply_markup=COMMANDS_KEYBOARD)
-    ]
-    # Tiene in chat un solo promemoria: cancella quello inviato in precedenza
-    hint_id = context.chat_data.pop("hint_message_id", None)
-    if hint_id:
-        chiamate.append(delete_quietly(
-            context.bot.delete_message(chat_id=chat_id, message_id=hint_id),
-            f"Impossibile cancellare il promemoria precedente in {chat_id}"
-        ))
+        # Le tre chiamate sono indipendenti: partono insieme, così l'utente aspetta un solo giro di rete
+        chiamate = [
+            delete_quietly(update.effective_message.delete(), f"Impossibile cancellare il messaggio di {chat_id}"),
+            context.bot.send_message(chat_id=chat_id, text=testo, parse_mode="Markdown", reply_markup=COMMANDS_KEYBOARD)
+        ]
+        # Tiene in chat un solo promemoria: cancella quello inviato in precedenza
+        hint_id = context.chat_data.pop("hint_message_id", None)
+        if hint_id:
+            chiamate.append(delete_quietly(
+                context.bot.delete_message(chat_id=chat_id, message_id=hint_id),
+                f"Impossibile cancellare il promemoria precedente in {chat_id}"
+            ))
 
-    _, hint, *_ = await asyncio.gather(*chiamate)
-    context.chat_data["hint_message_id"] = hint.message_id
+        _, hint, *_ = await asyncio.gather(*chiamate)
+        context.chat_data["hint_message_id"] = hint.message_id
 
 
 async def delete_quietly(cancellazione, messaggio_errore):
@@ -156,7 +175,8 @@ async def handle_medico_choice(update: Update, context: ContextTypes.DEFAULT_TYP
         return
 
     storage.save_medico_utente(chat_id, scelta)
-    logger.info(f"Chat {chat_id} ha impostato il medico: {scelta}")
+    # SEC-01: il medico scelto è un dato personale: nei log c'è solo il fatto che la chat ne ha scelto uno
+    logger.info(f"Chat {chat_id} ha impostato il medico")
     await query.edit_message_text(format_medico_scelto(scelta), parse_mode="Markdown")
     await send_medico_message(chat_id, scelta, context)
 
@@ -169,14 +189,15 @@ async def send_medico_message(chat_id, medico_id, context: ContextTypes.DEFAULT_
             studi, contatti = await get_cached("medico_htet", sources.fetch_medico_info)
         except Exception as e:
             logger.error(f"Errore nel recupero degli orari del medico: {e}")
-            await context.bot.send_message(chat_id=chat_id, text=MSG_ERRORE_MEDICO, reply_markup=COMMANDS_KEYBOARD)
+            # UX-02: con il bottone "Cambia medico" chi ha scelto il medico sbagliato non resta bloccato
+            await context.bot.send_message(chat_id=chat_id, text=MSG_ERRORE_MEDICO, reply_markup=CAMBIA_MEDICO_KEYBOARD)
             return
 
     nome_giorno = GIORNI_IT[adesso().weekday()]
     messaggio, studi_aperti = format_medico_message(medico_id, studi, contatti, nome_giorno)
 
     await context.bot.send_message(chat_id=chat_id, text=messaggio, parse_mode="Markdown", reply_markup=CAMBIA_MEDICO_KEYBOARD)
-    logger.info(f"Orari medico ({medico_id}) inviati a {chat_id}: {studi_aperti} studi aperti oggi")
+    logger.info(f"Orari medico inviati a {chat_id}: {studi_aperti} studi aperti oggi")
 
 
 async def send_biblioteca_hours(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

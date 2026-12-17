@@ -12,11 +12,13 @@ from .logs import logger
 
 # --- Cache delle pagine del Comune: gli orari cambiano raramente ---
 PAGE_CACHE_TTL = 6 * 60 * 60  # secondi
+STALE_MAX_AGE = 24 * 60 * 60  # una copia scaduta ma più giovane di così si usa subito e si aggiorna in background
 PAGE_CACHE_FILE = 'page_cache.json'  # ultima copia valida di ogni pagina, sopravvive ai riavvii
 RETRY_AFTER_FAILURE = 5 * 60  # con il sito giù, per 5 minuti si usa la copia senza riprovare
 RETRY_DELAY = 1  # secondi prima del secondo tentativo, quando non c'è nessuna copia
 _page_cache = {}        # nome -> (istante del download, risultato)
 _page_cache_locks = {}  # nome -> asyncio.Lock, per non scaricare due volte la stessa pagina in parallelo
+_aggiornamenti: dict[str, asyncio.Task] = {}  # nome -> asyncio.Task del download in background (il riferimento evita che il task sparisca)
 
 
 def fetch_page(url):
@@ -29,30 +31,65 @@ def fetch_page(url):
 async def get_cached(nome, fetch_fn):
     """Esegue fetch_fn in un thread e ne tiene il risultato in cache per PAGE_CACHE_TTL secondi.
 
+    Con una copia in memoria scaduta da meno di STALE_MAX_AGE secondi risponde subito con quella
+    e riscarica la pagina in background: l'utente non aspetta il sito del Comune, che può essere
+    lento o non rispondere (fino al timeout di 15 s).
     Se il download fallisce restituisce l'ultima copia valida (in memoria o, dopo un riavvio,
     su disco). Senza nessuna copia riprova una volta e, se fallisce ancora, solleva l'errore.
     """
-    lock = _page_cache_locks.setdefault(nome, asyncio.Lock())
-    async with lock:
-        salvato = _page_cache.get(nome)
-        if salvato and monotonic() - salvato[0] < PAGE_CACHE_TTL:
+    salvato = _page_cache.get(nome)
+    if salvato:
+        eta = monotonic() - salvato[0]
+        if eta < PAGE_CACHE_TTL:
             return salvato[1]
-        if not salvato:
-            salvato = load_saved_copy(nome)
-        try:
-            # Con una copia di riserva non si riprova: meglio rispondere subito che far aspettare l'utente
-            risultato = await fetch_with_retry(fetch_fn, tentativi=1 if salvato else 2)
-        except Exception as e:
-            if salvato:
-                logger.warning(f"Pagina '{nome}' non disponibile, uso l'ultima copia valida: {e}")
-                # Considera la copia valida ancora per RETRY_AFTER_FAILURE secondi, così durante
-                # un disservizio non si riprova il sito a ogni richiesta
-                _page_cache[nome] = (monotonic() - PAGE_CACHE_TTL + RETRY_AFTER_FAILURE, salvato[1])
-                return salvato[1]
-            raise
-        _page_cache[nome] = (monotonic(), risultato)
-        save_copy(nome, risultato)
-        return risultato
+        if eta < STALE_MAX_AGE:
+            _aggiorna_in_background(nome, fetch_fn)
+            return salvato[1]
+    async with _page_cache_locks.setdefault(nome, asyncio.Lock()):
+        return await _scarica(nome, fetch_fn)
+
+
+async def _scarica(nome, fetch_fn):
+    """Scarica la pagina e aggiorna la cache; va chiamata tenendo il lock della pagina."""
+    salvato = _page_cache.get(nome)
+    if salvato and monotonic() - salvato[0] < PAGE_CACHE_TTL:
+        return salvato[1]  # aggiornata da un'altra richiesta mentre si aspettava il lock
+    if not salvato:
+        salvato = load_saved_copy(nome)
+    try:
+        # Con una copia di riserva non si riprova: meglio rispondere subito che far aspettare l'utente
+        risultato = await fetch_with_retry(fetch_fn, tentativi=1 if salvato else 2)
+    except Exception as e:
+        if salvato:
+            logger.warning(f"Pagina '{nome}' non disponibile, uso l'ultima copia valida: {e}")
+            # Considera la copia valida ancora per RETRY_AFTER_FAILURE secondi, così durante
+            # un disservizio non si riprova il sito a ogni richiesta
+            _page_cache[nome] = (monotonic() - PAGE_CACHE_TTL + RETRY_AFTER_FAILURE, salvato[1])
+            return salvato[1]
+        raise
+    _page_cache[nome] = (monotonic(), risultato)
+    save_copy(nome, risultato)
+    return risultato
+
+
+def _aggiorna_in_background(nome, fetch_fn):
+    """Riscarica la pagina senza far aspettare chi ha chiesto; un solo download alla volta per pagina."""
+    if nome in _aggiornamenti:
+        return
+
+    async def aggiorna():
+        async with _page_cache_locks.setdefault(nome, asyncio.Lock()):
+            await _scarica(nome, fetch_fn)
+
+    def fine(task):
+        if _aggiornamenti.get(nome) is task:
+            del _aggiornamenti[nome]
+        if not task.cancelled() and task.exception():
+            logger.error(f"Errore nell'aggiornamento in background della pagina '{nome}'", exc_info=task.exception())
+
+    task = asyncio.create_task(aggiorna())
+    _aggiornamenti[nome] = task
+    task.add_done_callback(fine)
 
 
 async def fetch_with_retry(fetch_fn, tentativi):

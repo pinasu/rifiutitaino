@@ -23,7 +23,9 @@ In più, **ogni sera alle 20:00** il bot ti manda un promemoria con i rifiuti da
 
 1. Apri il bot su Telegram e premi **Avvia** (oppure scrivi `/start`).
 2. Al posto della tastiera compaiono i bottoni **/trash**, **/ecocentro**, **/medico** e **/biblioteca**. Premi quello che ti serve.
-3. Da questo momento ricevi anche il promemoria serale delle 20:00.
+3. Da questo momento ricevi anche il promemoria serale delle 20:00. Per non riceverlo più scrivi `/stop`: se poi usi di nuovo un comando, il bot ti riaggiunge.
+
+`/help` mostra di nuovo l'elenco dei comandi. Il bot risponde solo in chat privata: nei gruppi e nei canali ignora comandi e messaggi.
 
 La prima volta che premi **/medico** il bot ti chiede chi è il tuo medico di base (Htet Htet Ne Win o Valentina Marzo) e se lo ricorda per le volte successive. Per cambiarlo, premi **🔄 Cambia medico** sotto la risposta.
 
@@ -74,7 +76,7 @@ Segreteria: 351 83 69 125 dalle 9:00 alle 10:00. Medico: 351 33 69 124, solo dop
 
 ### Requisiti
 
-- Python **3.9 o superiore** (serve `zoneinfo`)
+- Python **3.9 o superiore** per il bot (serve `zoneinfo`); i test richiedono **Python 3.10+** (`assertNoLogs`). Verificato con 3.9 (bot), 3.10, 3.11, 3.12 e 3.14. Python 3.9 non riceve più aggiornamenti di sicurezza da ottobre 2025: meglio 3.11 o superiore (quello di Raspberry Pi OS Bookworm)
 - Un bot Telegram e il suo token, che si ottengono da [@BotFather](https://t.me/BotFather)
 - Una sola libreria, indicata in `requirements.txt`: [`python-telegram-bot`](https://python-telegram-bot.org/) **21.10** (la versione del Raspberry Pi), con l'extra `job-queue` per la notifica serale. Senza l'extra la notifica delle 20:00 non viene programmata.
 
@@ -114,22 +116,38 @@ Crea un file `config.json` nella cartella del progetto. Il file è escluso da Gi
 
 > Se cambi `notifications.time`, ricorda che il testo dei messaggi del bot cita ancora "le 20:00".
 
-Due variabili d'ambiente, entrambe facoltative:
+`config.json` e il calendario si leggono sempre come UTF-8, anche se salvati "con BOM" da un editor di Windows. Se manca il token (né in `config.json` né in `TELEGRAM_TOKEN`) o `calendar_file`, il bot non parte e scrive il motivo nel log.
+
+Due variabili d'ambiente, entrambe facoltative (modello senza valori reali in `.env.example`):
 
 | Variabile | Effetto |
 |---|---|
 | `TELEGRAM_TOKEN` | Token del bot. Se è impostata ha la precedenza su `token` in `config.json`, così il token può stare in un `EnvironmentFile` di systemd con permessi ristretti |
-| `BOT_DATA_DIR` | Cartella di `config.json`, calendario, `subscribers.json`, `medici_utenti.json` e `logs/`. Se non è impostata si usa la cartella corrente (la `WorkingDirectory` del servizio) |
+| `BOT_DATA_DIR` | Cartella di `config.json`, calendario (`data/trash/`), `subscribers.json`, `medici_utenti.json`, `page_cache.json` e `logs/`. Se non è impostata si usa la cartella corrente (la `WorkingDirectory` del servizio) |
 
-Esempio per la unit systemd:
+Esempio di unit systemd (`/etc/systemd/system/trash_bot.service`):
 
 ```ini
+[Unit]
+Description=Bot Telegram Rifiuti Taino
+Wants=network-online.target
+After=network-online.target
+
 [Service]
+User=pi
 WorkingDirectory=/home/pi/rifiutitaino
 ExecStart=/home/pi/rifiutitaino/venv/bin/python trash_bot.py
-# /etc/trash_bot.env contiene TELEGRAM_TOKEN=... ed è leggibile solo dal proprietario (chmod 600)
+# /etc/trash_bot.env (modello: .env.example) contiene TELEGRAM_TOKEN=... ed è leggibile solo dal proprietario (chmod 600)
 EnvironmentFile=/etc/trash_bot.env
+# Se il bot si ferma per un errore, systemd lo riavvia dopo 10 secondi
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
 ```
+
+Dopo una modifica della unit: `sudo systemctl daemon-reload && sudo systemctl restart trash_bot`. Una sola istanza del bot per token: due processi in polling vanno in conflitto e manderebbero due volte la notifica serale.
 
 ### Avvio
 
@@ -147,11 +165,11 @@ I test sono in `test/test_trash_bot.py`, nella classe `TestTrashBot`, e usano so
 python -m unittest discover test -v
 ```
 
-I test non si collegano a Telegram né alla rete: le risposte del bot e la pagina del Comune sono simulate, e la data di "oggi" è fissata in ogni test. Lavorano in una cartella temporanea, con un `config.json` e un calendario di prova, quindi non toccano `config.json`, `subscribers.json` o `medici_utenti.json` veri.
+I test non si collegano a Telegram né alla rete: le risposte del bot e la pagina del Comune sono simulate, e la data di "oggi" è fissata in ogni test. Un download non simulato fallisce apposta ("rete disattivata nei test"), anche se parte in background. Lavorano in una cartella temporanea, con un `config.json` e un calendario di prova, quindi non toccano `config.json`, `subscribers.json` o `medici_utenti.json` veri.
 
-Coprono la tastiera dei comandi, il messaggio dei rifiuti, le iscrizioni, la notifica serale, gli orari dell'ecocentro (estivi e invernali), il parsing delle pagine del Comune (medico e biblioteca), la cache, i log, la configurazione, l'avvio del bot (`main()` registra comandi e job senza connettersi), tutto il flusso di scelta del medico e la risposta di `/biblioteca`.
+Coprono la tastiera dei comandi, il messaggio dei rifiuti, le iscrizioni e `/stop`, la notifica serale, gli orari dell'ecocentro (estivi e invernali), il parsing delle pagine del Comune (medico e biblioteca), la cache, i log, la configurazione, l'avvio del bot (`main()` registra comandi e job senza connettersi), tutto il flusso di scelta del medico e la risposta di `/biblioteca`, il filtro sulle chat private.
 
-`test_exact_message_texts` confronta **carattere per carattere** il testo di tutti i messaggi del bot in 24 scenari con quelli salvati in `test/snapshots/messaggi.json`. Se cambi un testo di proposito, rigenera il file e controlla il diff prima del commit:
+`test_exact_message_texts` confronta **carattere per carattere** il testo di tutti i messaggi del bot in 26 scenari con quelli salvati in `test/snapshots/messaggi.json`, e `test_all_markdown_messages_parse` controlla che Telegram possa interpretarne il Markdown. Se cambi un testo di proposito, rigenera il file e controlla il diff prima del commit:
 
 ```bash
 UPDATE_SNAPSHOTS=1 python -m unittest discover test
@@ -178,7 +196,9 @@ Il calendario è un file JSON. Ogni chiave è una data in formato `GG-MM-AA` e i
 
 Il bot cerca la data di **domani**, perché i rifiuti si espongono la sera prima. Questi valori hanno un'icona dedicata: `UMIDO`, `CARTA`, `PLASTICA`, `VETRO E LATTINE`, `SECCO`. Qualsiasi altro valore viene mostrato con un'icona generica.
 
-I calendari stanno in `data/trash/` e il bot li cerca solo lì: in `calendar_file` conta solo il nome del file (`"2026.json"` e `"data/trash/2026.json"` indicano lo stesso file). **Ogni anno** va creato il nuovo file (per esempio `data/trash/2027.json`) e aggiornato `calendar_file` in `config.json` (es. `"2027.json"`).
+I calendari stanno in `data/trash/` e il bot li cerca solo lì: in `calendar_file` conta solo il nome del file (`"2026.json"` e `"data/trash/2026.json"` indicano lo stesso file). **Ogni anno** va creato il nuovo file (per esempio `data/trash/2027.json`) e aggiornato `calendar_file` in `config.json` (es. `"2027.json"`). Il bot legge un solo file e solo all'avvio: il nuovo file deve contenere anche le date dell'anno in corso che devono ancora arrivare (per esempio quelle di dicembre), altrimenti dal riavvio a fine anno `/trash` non le trova. In alternativa si cambia file il 31/12 prima delle 20:00.
+
+Il calendario di Taino è pubblicato dalla Convenzione rifiuti Sesto Calende, che gestisce la raccolta: pagina <https://www.convenzionerifiutisesto.it/taino/Calendario>, con il PDF stampato scaricabile dalla stessa pagina. Sito e PDF possono non coincidere (succede per la fine di dicembre 2026): in quel caso chiedi al numero verde del consorzio quale vale.
 
 ### Struttura del progetto
 
@@ -197,12 +217,14 @@ rifiutitaino/
 │   ├── data.py         #   dati fissi: orari ecocentro e dr. Marzo, medici, URL
 │   └── utils.py        #   date e giorni della settimana
 ├── requirements.txt    # Dipendenze
+├── .env.example        # Modello delle variabili d'ambiente (senza valori reali)
 ├── config.json         # Configurazione e token (non versionato)
 ├── data/
 │   ├── doctors/
 │   │   └── marzo.pdf   # Volantino con gli orari della dr. Marzo
 │   └── trash/
-│       └── 2026.json   # Calendario della raccolta dell'anno corrente
+│       ├── 2026.json   # Calendario della raccolta 2026
+│       └── 2027.json   # Calendario 2027, con anche tutte le date del 2026
 ├── test/
 │   ├── test_trash_bot.py  # Test automatici del bot
 │   └── snapshots/         # Testi attesi dei messaggi
@@ -217,22 +239,24 @@ rifiutitaino/
 - **Comandi e bottoni**: i bottoni sono una `ReplyKeyboardMarkup` persistente. Quando l'utente preme un bottone, Telegram invia in chat il testo del bottone (`/trash`, ...) come se l'avesse scritto l'utente, e lo gestisce il `CommandHandler` corrispondente.
 - **Solo bottoni**: Telegram non permette ai bot di disattivare il campo di testo, quindi:
   - nel campo di testo compare la scritta "Usa i bottoni qui sotto 👇" (`input_field_placeholder`);
-  - `handle_message`, registrato per ultimo con `filters.ALL`, riceve tutto ciò che non è un comando dei bottoni (testo libero, comandi sconosciuti, foto, messaggi modificati). Cancella il messaggio e risponde con un promemoria;
-  - l'id del promemoria viene salvato in `context.chat_data`, e il promemoria precedente viene cancellato prima di mandarne uno nuovo, così in chat ne resta sempre uno solo.
+  - `handle_message`, registrato per ultimo, riceve tutto ciò che non è un comando gestito (testo libero, comandi sconosciuti, foto, messaggi modificati). Cancella il messaggio e risponde con un promemoria;
+  - l'id del promemoria viene salvato in `context.chat_data`, e il promemoria precedente viene cancellato prima di mandarne uno nuovo, così in chat ne resta sempre uno solo. I messaggi della stessa chat che arrivano insieme (per esempio un album di foto) vengono gestiti uno alla volta, con un lock per chat.
+- **Solo chat private**: tutti gli handler di messaggi e comandi hanno il filtro `filters.ChatType.PRIVATE`. In un gruppo in cui fosse amministratore, il bot altrimenti cancellerebbe i messaggi dei membri e iscriverebbe il gruppo alla notifica. Conviene anche disattivare l'aggiunta ai gruppi in BotFather (`/setjoingroups` → Disable).
 - **Flusso**: `trash_bot.py` chiama `app.main()`, che carica configurazione e dati e registra gli handler. Ogni handler (`handlers.py`) prende i dati da `sources.py`/`storage.py`, prepara il testo con `messages.py` e lo invia.
 - **Più utenti insieme**: gli update vengono elaborati in parallelo (`concurrent_updates`), quindi un utente che aspetta la pagina del Comune non blocca gli altri.
-- **Iscrizioni**: ogni chat che usa `/start`, `/trash` o scrive un messaggio viene aggiunta a `subscribers.json` e riceve il promemoria serale. I file JSON vengono scritti in modo atomico (`save_json`), così un'interruzione di corrente non li corrompe.
+- **Iscrizioni**: ogni chat che usa `/start`, `/help`, `/trash` o scrive un messaggio viene aggiunta a `subscribers.json` e riceve il promemoria serale. `/stop` la toglie (il medico scelto resta in `medici_utenti.json`). I file JSON vengono scritti in modo atomico (`save_json`), così un'interruzione di corrente non li corrompe.
 - **Promemoria**: è un job giornaliero della `JobQueue`, all'orario indicato in `config.json` (fuso Europe/Rome). Se Telegram chiede di rallentare (`RetryAfter`) il bot aspetta e riprova; chi ha bloccato il bot viene tolto dagli iscritti. Se il calendario non contiene date dell'anno di domani, nel log compare un avviso.
 - **Errori**: le eccezioni non gestite finiscono nel log del bot grazie a `error_handler`.
 - **Ecocentro**: gli orari sono scritti nel codice (`ECOCENTRO_ORARI` in `data.py`). Se il Comune li cambia, vanno aggiornati lì.
 - **Medico**: i medici disponibili sono elencati nel dizionario `MEDICI`. La prima volta che una chat usa `/medico`, il bot mostra dei bottoni inline per scegliere. La scelta arriva a `handle_medico_choice` (un `CallbackQueryHandler` con `callback_data` `medico:<id>`) e viene salvata in `medici_utenti.json`, con l'id della chat come chiave.
-  - *Htet*: `fetch_medico_info` scarica la pagina del Comune e ne legge il testo riga per riga. Una riga in maiuscolo come `TAINO …` apre un nuovo studio, una riga come `Martedì - 9.00/11.00 Ambulatorio …` aggiunge gli orari di quel giorno. Usa solo la libreria standard (`urllib`, `re`, `html`).
+  - *Htet*: `fetch_medico_info` scarica la pagina del Comune e ne legge il testo riga per riga. Una riga in maiuscolo come `TAINO …` apre un nuovo studio, una riga come `Martedì - 9.00/11.00 Ambulatorio …` aggiunge gli orari di quel giorno. Se non riconosce nessun orario considera la pagina cambiata e solleva un errore: il bot continua a usare l'ultima copia valida invece di rispondere che il medico non riceve. Usa solo la libreria standard (`urllib`, `re`, `html`).
   - *Marzo*: gli orari sono scritti a mano in `MARZO_STUDI` e `MARZO_CONTATTI`, copiati da `data/doctors/marzo.pdf`. Se esce un volantino nuovo, vanno aggiornati lì.
-- **Biblioteca**: `fetch_biblioteca_info` scarica la pagina della biblioteca e legge l'elenco degli orari nella sezione "Ulteriori informazioni" (righe come `Mercoledì dalle 15:00 alle 18:00`), più sede, email, telefono e data di ultimo aggiornamento. Il giorno viene riconosciuto dalle prime tre lettere (`giorno_da_testo`), così il bot regge refusi come il "Lunerdì" presente oggi sulla pagina. Gli orari vengono letti a coppie, quindi funziona anche con più fasce nello stesso giorno ("dalle 9 alle 12 e dalle 15 alle 18").
-- **Pagine web**: `fetch_page` scarica le pagine e `html_to_text` ne estrae il testo. Le usano sia `/medico` sia `/biblioteca`, tramite `get_cached`, che tiene il risultato in memoria per 6 ore (`PAGE_CACHE_TTL`) e scarica una sola volta anche se più utenti chiedono insieme. L'ultima copia valida di ogni pagina è salvata anche in `page_cache.json`, così sopravvive ai riavvii. Se il sito non risponde (per esempio con un errore HTTP 500):
+- **Biblioteca**: `fetch_biblioteca_info` scarica la pagina della biblioteca e legge l'elenco degli orari nella sezione "Ulteriori informazioni" (righe come `Mercoledì dalle 15:00 alle 18:00`), più sede, email, telefono e data di ultimo aggiornamento. Il giorno viene riconosciuto dalle prime tre lettere (`giorno_da_testo`), così il bot regge refusi come il "Lunerdì" presente oggi sulla pagina. Gli orari vengono letti a coppie, quindi funziona anche con più fasce nello stesso giorno ("dalle 9:00 alle 12:00 e dalle 15:00 alle 18:00"). Gli orari devono avere i minuti (`9:00` o `9.00`): una riga come "dalle 9 alle 12" non viene letta e quel giorno risulta chiuso.
+- **Pagine web**: `fetch_page` scarica le pagine e `html_to_text` ne estrae il testo. Le usano sia `/medico` sia `/biblioteca`, tramite `get_cached`, che tiene il risultato in memoria per 6 ore (`PAGE_CACHE_TTL`) e scarica una sola volta anche se più utenti chiedono insieme. Scadute le 6 ore, se la copia in memoria ha meno di 24 ore (`STALE_MAX_AGE`) il bot risponde subito con quella e riscarica la pagina in background, così l'utente non aspetta il sito del Comune. L'ultima copia valida di ogni pagina è salvata anche in `page_cache.json`, così sopravvive ai riavvii. Se il sito non risponde (per esempio con un errore HTTP 500):
   - con una copia disponibile il bot la usa subito e per 5 minuti non ricontatta il sito (`RETRY_AFTER_FAILURE`);
   - senza nessuna copia riprova una volta dopo 1 s (`RETRY_DELAY`) e, se fallisce ancora, risponde che non riesce a recuperare gli orari.
-- **Log**: i log finiscono in `logs/bot_AAAA-MM-GG.log`, un file al giorno, e i file più vecchi di 7 giorni vengono cancellati.
+- **Testi**: i messaggi usano il Markdown di Telegram (versione 1). Il testo che arriva da fuori (pagine del Comune, calendario) va passato a `escape_markdown` se sta fuori da grassetto e corsivo, e a `grassetto()` o `corsivo()` di `messages.py` se ci sta dentro: lì l'escape con `\` non vale.
+- **Log**: i log finiscono in `logs/bot_AAAA-MM-GG.log`, un file al giorno, e i file più vecchi di 7 giorni vengono cancellati. Orari e cambio di giorno dei log seguono il fuso di sistema (sul Raspberry: `sudo timedatectl set-timezone Europe/Rome`). Il logger di `httpx` resta a WARNING: a livello INFO scriverebbe gli URL delle chiamate a Telegram, che contengono il token.
 
 ### Limiti noti
 
@@ -241,16 +265,17 @@ rifiutitaino/
 - Anche `/biblioteca` dipende dalla struttura della pagina del Comune. Se gli orari spariscono dall'elenco della sezione "Ulteriori informazioni", il bot risponde che non riesce a recuperarli e `fetch_biblioteca_info` va adattato.
 - Non si può impedire del tutto di scrivere: è un limite di Telegram. Toccando il campo di testo compare comunque la tastiera del telefono, ma i messaggi scritti vengono cancellati. Scrivere a mano un comando valido (es. `/trash`) funziona come premere il bottone.
 - L'id dell'ultimo promemoria è tenuto in memoria: dopo un riavvio del bot, il promemoria precedente non viene cancellato.
-- Il calendario della raccolta va aggiornato a mano ogni anno.
-- Un utente non può disiscriversi dal promemoria: per ora bisogna togliere la sua chat da `subscribers.json`.
+- Il calendario della raccolta va aggiornato a mano ogni anno. Se manca quello dell'anno nuovo, `/trash` risponde che domani non c'è niente da esporre, la notifica serale non parte e nel log compare solo un avviso.
+- Dopo `/stop`, un qualsiasi comando o messaggio reiscrive la chat: il bot non tiene un elenco di chi è uscito.
 
 ### Aggiungere un comando
 
 1. Scrivi il testo della risposta in `messages.py` e la funzione `async def mio_comando(update, context)` in `handlers.py`.
-2. Registrala in `build_application()` (`app.py`) con `application.add_handler(CommandHandler("miocomando", handlers.mio_comando))`, prima del `MessageHandler` finale.
+2. Registrala in `build_application()` (`app.py`) con `application.add_handler(CommandHandler("miocomando", handlers.mio_comando, filters=solo_private))`, prima del `MessageHandler` finale.
 3. Aggiungi `KeyboardButton("/miocomando")` a `COMMANDS_KEYBOARD` in `messages.py`, così compare anche come bottone.
 4. Aggiungilo all'elenco di `MSG_START` in `messages.py`.
 5. Aggiungi uno scenario in `collect_all_scenarios` nei test e rigenera gli snapshot.
+6. Aggiornalo nel menu dei comandi di BotFather (`/setcommands`).
 
 ### Aggiungere un medico
 

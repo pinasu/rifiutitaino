@@ -75,6 +75,10 @@ def fetch_medico_info():
                 fasce.append((f"{int(h1):02d}:{m1} - {int(h2):02d}:{m2}", tipo.strip() or "Ambulatorio"))
             studi[-1]["orari"].setdefault(giorno, []).extend(fasce)
 
+    # Come per la biblioteca: senza orari la pagina è cambiata, e non deve diventare "il medico
+    # non riceve" né sostituire su disco l'ultima copia valida
+    if not any(studio["orari"] for studio in studi):
+        raise ValueError("Nessun orario trovato nella pagina del medico")
     return studi, contatti
 
 

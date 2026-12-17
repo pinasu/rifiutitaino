@@ -2,7 +2,23 @@
   "start": [
     {
       "tipo": "reply_text",
-      "testo": "👋 *Benvenuto!* Usa i bottoni qui sotto per i comandi:\n• /trash - cosa esporre domani\n• /ecocentro - orari di oggi dell'ecocentro\n• /medico - orari di oggi del medico di base\n• /biblioteca - orari della biblioteca\n\n🔔 _Riceverai anche la notifica delle 20:00._",
+      "testo": "👋 *Benvenuto!* Usa i bottoni qui sotto per i comandi:\n• /trash - cosa esporre domani\n• /ecocentro - orari di oggi dell'ecocentro\n• /medico - orari di oggi del medico di base\n• /biblioteca - orari della biblioteca\n\n🔔 _Riceverai anche la notifica delle 20:00._ Per non riceverla più: /stop\n\n🔒 _Il bot salva solo l'ID di questa chat e, se lo scegli, il tuo medico._",
+      "parse_mode": "Markdown",
+      "markup": "COMMANDS_KEYBOARD"
+    }
+  ],
+  "stop_iscritto": [
+    {
+      "tipo": "reply_text",
+      "testo": "🔕 *Non riceverai più la notifica delle 20:00.*\n\nSe usi di nuovo un comando ti riaggiungo: per uscire basta un altro /stop.",
+      "parse_mode": "Markdown",
+      "markup": "COMMANDS_KEYBOARD"
+    }
+  ],
+  "stop_non_iscritto": [
+    {
+      "tipo": "reply_text",
+      "testo": "🔕 Non sei iscritto alla notifica delle 20:00.",
       "parse_mode": "Markdown",
       "markup": "COMMANDS_KEYBOARD"
     }
@@ -233,7 +249,14 @@
       "tipo": "send_message",
       "testo": "⚠️ Non sono riuscito a recuperare gli orari del medico. Riprova più tardi.",
       "parse_mode": null,
-      "markup": "COMMANDS_KEYBOARD"
+      "markup": [
+        [
+          [
+            "🔄 Cambia medico",
+            "medico:cambia"
+          ]
+        ]
+      ]
     }
   ],
   "biblioteca_aperta": [

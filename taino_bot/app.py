@@ -1,5 +1,4 @@
 """Avvio del bot: carica configurazione e dati, registra handler e notifica serale, avvia il polling."""
-import os
 from datetime import time
 
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, MessageHandler, filters
@@ -14,14 +13,21 @@ def build_application(config):
     """Crea l'Application con tutti gli handler e, se attiva, la notifica serale."""
     # concurrent_updates: un utente che aspetta la pagina del Comune non blocca gli altri
     application = Application.builder().token(config['token']).concurrent_updates(True).build()
-    application.add_handler(CommandHandler('start', handlers.start))
-    application.add_handler(CommandHandler('trash', handlers.send_trash_exposure))
-    application.add_handler(CommandHandler("ecocentro", handlers.send_ecocentro_openings))
-    application.add_handler(CommandHandler("medico", handlers.send_medico_hours))
-    application.add_handler(CommandHandler("biblioteca", handlers.send_biblioteca_hours))
+    # UX-06: il bot risponde solo in chat private. In un gruppo in cui è amministratore cancellerebbe
+    # i messaggi dei membri e iscriverebbe il gruppo alla notifica. UpdateType.MESSAGES è il filtro
+    # predefinito dei CommandHandler: i comandi nei messaggi modificati continuano a funzionare.
+    solo_private = filters.UpdateType.MESSAGES & filters.ChatType.PRIVATE
+    application.add_handler(CommandHandler('start', handlers.start, filters=solo_private))
+    # UX-04: /help mostra lo stesso elenco di /start (prima veniva cancellato come un messaggio libero)
+    application.add_handler(CommandHandler('help', handlers.start, filters=solo_private))
+    application.add_handler(CommandHandler('stop', handlers.stop, filters=solo_private))
+    application.add_handler(CommandHandler('trash', handlers.send_trash_exposure, filters=solo_private))
+    application.add_handler(CommandHandler("ecocentro", handlers.send_ecocentro_openings, filters=solo_private))
+    application.add_handler(CommandHandler("medico", handlers.send_medico_hours, filters=solo_private))
+    application.add_handler(CommandHandler("biblioteca", handlers.send_biblioteca_hours, filters=solo_private))
     application.add_handler(CallbackQueryHandler(handlers.handle_medico_choice, pattern=r'^medico:'))
     # Registrato per ultimo: riceve solo ciò che nessun handler precedente ha gestito (compresi i comandi sconosciuti)
-    application.add_handler(MessageHandler(filters.ALL, handlers.handle_message))
+    application.add_handler(MessageHandler(filters.ChatType.PRIVATE, handlers.handle_message))
     application.add_error_handler(handlers.error_handler)
 
     notifications_config = config.get('notifications', {})
@@ -51,8 +57,8 @@ def main():
     storage.subscribers = storage.load_subscribers()
     storage.medici_utenti = storage.load_medici_utenti()
 
-    os.environ['TZ'] = 'Europe/Rome'
-
+    # Il fuso di Roma è esplicito dove conta (utils.adesso, orario della notifica serale);
+    # i log usano l'ora di sistema (sul Raspberry: timedatectl set-timezone Europe/Rome)
     logger.info("Avvio del bot...")
     application = build_application(config)
     logger.info("Bot configurato e pronto.")
