@@ -174,7 +174,8 @@ async def send_medico_message(chat_id, medico_id, context: ContextTypes.DEFAULT_
             studi, contatti = await get_cached("medico_htet", sources.fetch_medico_info)
         except Exception as e:
             logger.error(f"Errore nel recupero degli orari del medico: {e}")
-            await context.bot.send_message(chat_id=chat_id, text=MSG_ERRORE_MEDICO, reply_markup=COMMANDS_KEYBOARD)
+            # UX-02: con il bottone "Cambia medico" chi ha scelto il medico sbagliato non resta bloccato
+            await context.bot.send_message(chat_id=chat_id, text=MSG_ERRORE_MEDICO, reply_markup=CAMBIA_MEDICO_KEYBOARD)
             return
 
     nome_giorno = GIORNI_IT[adesso().weekday()]

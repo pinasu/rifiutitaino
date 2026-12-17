@@ -233,7 +233,14 @@
       "tipo": "send_message",
       "testo": "⚠️ Non sono riuscito a recuperare gli orari del medico. Riprova più tardi.",
       "parse_mode": null,
-      "markup": "COMMANDS_KEYBOARD"
+      "markup": [
+        [
+          [
+            "🔄 Cambia medico",
+            "medico:cambia"
+          ]
+        ]
+      ]
     }
   ],
   "biblioteca_aperta": [

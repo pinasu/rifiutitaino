@@ -689,6 +689,9 @@ class TestTrashBot(unittest.IsolatedAsyncioTestCase):
             await handlers.send_medico_hours(self.make_update(), self.context)
 
         self.assertIn("Non sono riuscito", self.sent_texts()[0])
+        # UX-02: dal messaggio di errore si può cambiare medico
+        markup = self.context.bot.send_message.call_args.kwargs["reply_markup"]
+        self.assertIs(markup, messages.CAMBIA_MEDICO_KEYBOARD)
 
     async def test_change_doctor_button_asks_again(self):
         storage.medici_utenti = {"42": "marzo"}
