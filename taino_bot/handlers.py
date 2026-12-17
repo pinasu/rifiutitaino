@@ -161,7 +161,8 @@ async def handle_medico_choice(update: Update, context: ContextTypes.DEFAULT_TYP
         return
 
     storage.save_medico_utente(chat_id, scelta)
-    logger.info(f"Chat {chat_id} ha impostato il medico: {scelta}")
+    # SEC-01: il medico scelto è un dato personale: nei log c'è solo il fatto che la chat ne ha scelto uno
+    logger.info(f"Chat {chat_id} ha impostato il medico")
     await query.edit_message_text(format_medico_scelto(scelta), parse_mode="Markdown")
     await send_medico_message(chat_id, scelta, context)
 
@@ -182,7 +183,7 @@ async def send_medico_message(chat_id, medico_id, context: ContextTypes.DEFAULT_
     messaggio, studi_aperti = format_medico_message(medico_id, studi, contatti, nome_giorno)
 
     await context.bot.send_message(chat_id=chat_id, text=messaggio, parse_mode="Markdown", reply_markup=CAMBIA_MEDICO_KEYBOARD)
-    logger.info(f"Orari medico ({medico_id}) inviati a {chat_id}: {studi_aperti} studi aperti oggi")
+    logger.info(f"Orari medico inviati a {chat_id}: {studi_aperti} studi aperti oggi")
 
 
 async def send_biblioteca_hours(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

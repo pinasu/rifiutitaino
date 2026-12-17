@@ -649,6 +649,23 @@ class TestTrashBot(unittest.IsolatedAsyncioTestCase):
         self.assertIn("16:00 - 19:00", messaggio)
         self.assertNotIn("Angera", messaggio)
 
+    async def test_doctor_choice_is_not_written_to_logs(self):
+        # SEC-01: nei log resta il chat_id (serve per la diagnosi), non quale medico ha scelto la chat
+        for medico_id in data.MEDICI:
+            storage.medici_utenti = {}
+            with self.subTest(medico=medico_id), \
+                 patch("urllib.request.urlopen", fake_urlopen(HTET_HTML)), \
+                 patch.object(utils, "datetime", fake_datetime(datetime(2026, 1, 6, 10, 0))), \
+                 self.assertLogs("trash_bot", level="DEBUG") as log:
+                await handlers.handle_medico_choice(self.make_callback_update(f"medico:{medico_id}"), self.context)
+                await handlers.send_medico_hours(self.make_update(), self.context)
+
+            self.assertEqual(storage.medici_utenti, {"42": medico_id})
+            righe = "\n".join(log.output)
+            self.assertIn("42", righe)
+            for parola in (medico_id, *(p for p in data.MEDICI[medico_id].split() if len(p) > 3)):
+                self.assertNotIn(parola.lower(), righe.lower())
+
     async def test_saved_marzo_choice_is_used(self):
         storage.medici_utenti = {"42": "marzo"}
         update = self.make_update()
