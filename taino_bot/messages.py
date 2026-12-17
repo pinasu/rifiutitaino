@@ -35,8 +35,14 @@ MSG_START = (
     "• /ecocentro - orari di oggi dell'ecocentro\n"
     "• /medico - orari di oggi del medico di base\n"
     "• /biblioteca - orari della biblioteca\n\n"
-    "🔔 _Riceverai anche la notifica delle 20:00._"
+    "🔔 _Riceverai anche la notifica delle 20:00._ Per non riceverla più: /stop\n\n"
+    "🔒 _Il bot salva solo l'ID di questa chat e, se lo scegli, il tuo medico._"
 )
+MSG_STOP = (
+    "🔕 *Non riceverai più la notifica delle 20:00.*\n\n"
+    "Se usi di nuovo un comando ti riaggiungo: per uscire basta un altro /stop."
+)
+MSG_STOP_NON_ISCRITTO = "🔕 Non sei iscritto alla notifica delle 20:00."
 MSG_HINT_NUOVO = f"{MSG_ISCRIZIONE}\n\n👇 Usa i bottoni qui sotto per i comandi."
 MSG_HINT = "👇 Puoi usare il bot solo con i bottoni qui sotto."
 MSG_DOMANDA_MEDICO = "🩺 *Chi è il tuo medico di base?*\n\nScegli qui sotto: lo ricorderò per le prossime volte."

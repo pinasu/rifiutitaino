@@ -327,6 +327,42 @@ class TestTrashBot(unittest.IsolatedAsyncioTestCase):
         self.assertIn("/medico", update.message.reply_text.call_args.args[0])
         self.assertIn("/biblioteca", update.message.reply_text.call_args.args[0])
 
+    async def test_stop_unsubscribes_and_keeps_doctor(self):
+        # UX-05: /stop toglie la chat dalla notifica (anche dal file), il medico scelto resta
+        storage.subscribers = [7, 42]
+        storage.save_medico_utente(42, "marzo")
+        update = self.make_update()
+        await handlers.stop(update, self.context)
+
+        self.assertEqual(storage.subscribers, [7])
+        self.assertEqual(storage.load_subscribers(), [7])
+        self.assertEqual(storage.load_medici_utenti(), {"42": "marzo"})
+        self.assertIn("Non riceverai più", update.message.reply_text.call_args.args[0])
+        self.assertIs(update.message.reply_text.call_args.kwargs["reply_markup"], messages.COMMANDS_KEYBOARD)
+
+    async def test_stop_when_not_subscribed(self):
+        update = self.make_update()
+        await handlers.stop(update, self.context)
+
+        self.assertEqual(storage.subscribers, [])
+        self.assertFalse(os.path.exists("subscribers.json"))
+        self.assertIn("Non sei iscritto", update.message.reply_text.call_args.args[0])
+
+    async def test_no_notification_after_stop(self):
+        storage.subscribers = [7, 42]
+        await handlers.stop(self.make_update(), self.context)
+        with patch.object(utils, "datetime", fake_datetime(datetime(2026, 1, 5, 20, 0))):  # domani c'è raccolta
+            await handlers.send_daily_notification(self.context)
+        destinatari = [c.kwargs["chat_id"] for c in self.context.bot.send_message.call_args_list]
+        self.assertEqual(destinatari, [7])
+
+    async def test_start_mentions_stop_and_privacy(self):
+        update = self.make_update()
+        await handlers.start(update, self.context)
+        testo = testo_visibile_markdown(update.message.reply_text.call_args.args[0])
+        self.assertIn("/stop", testo)
+        self.assertIn("salva solo l'ID di questa chat", testo)
+
     async def test_trash_command_new_subscriber(self):
         update = self.make_update()
         with patch.object(utils, "datetime", fake_datetime(datetime(2026, 1, 5, 18, 0))):
@@ -1235,8 +1271,8 @@ class TestTrashBot(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(logs.logger.handlers), 1)
         application = run_polling.call_args.args[0]
         comandi = sorted(c for h in application.handlers[0] if hasattr(h, "commands") for c in h.commands)
-        self.assertEqual(comandi, ["biblioteca", "ecocentro", "help", "medico", "start", "trash"])
-        self.assertEqual(len(application.handlers[0]), 8)
+        self.assertEqual(comandi, ["biblioteca", "ecocentro", "help", "medico", "start", "stop", "trash"])
+        self.assertEqual(len(application.handlers[0]), 9)
         self.assertGreater(application.update_processor.max_concurrent_updates, 1)
         self.assertIn(handlers.error_handler, application.error_handlers)
         job = application.job_queue.get_jobs_by_name("daily_trash_notification")
@@ -1279,10 +1315,11 @@ class TestTrashBot(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(gestori(Chat.PRIVATE, "/trash", modificato), [handlers.send_trash_exposure])
                 self.assertEqual(gestori(Chat.PRIVATE, "/biblioteca@taino_bot", modificato), [handlers.send_biblioteca_hours])
                 self.assertEqual(gestori(Chat.PRIVATE, "/help", modificato), [handlers.start])
+                self.assertEqual(gestori(Chat.PRIVATE, "/stop", modificato), [handlers.stop])
                 self.assertEqual(gestori(Chat.PRIVATE, "/sconosciuto", modificato), [handlers.handle_message])
                 self.assertEqual(gestori(Chat.PRIVATE, "ciao", modificato), [handlers.handle_message])
                 for tipo_chat in (Chat.GROUP, Chat.SUPERGROUP, Chat.CHANNEL):
-                    for testo in ("/start", "/help", "/trash@taino_bot", "/medico", "ciao"):
+                    for testo in ("/start", "/help", "/stop", "/trash@taino_bot", "/medico", "ciao"):
                         with self.subTest(chat=tipo_chat, testo=testo, modificato=modificato):
                             self.assertEqual(gestori(tipo_chat, testo, modificato), [])
 
@@ -1344,6 +1381,8 @@ class TestTrashBot(unittest.IsolatedAsyncioTestCase):
             scenari.append((nome, funzione, giorno, setup or {}, rete))
 
         add("start", lambda u, cu: handlers.start(u, ctx), lun)
+        add("stop_iscritto", lambda u, cu: handlers.stop(u, ctx), lun, {"subscribers": [42]})
+        add("stop_non_iscritto", lambda u, cu: handlers.stop(u, ctx), lun)
         add("trash_nuovo_iscritto", lambda u, cu: handlers.send_trash_exposure(u, ctx), lun)
         add("trash_iscritto", lambda u, cu: handlers.send_trash_exposure(u, ctx), lun, {"subscribers": [42]})
         add("trash_niente_domani", lambda u, cu: handlers.send_trash_exposure(u, ctx), sab, {"subscribers": [42]})

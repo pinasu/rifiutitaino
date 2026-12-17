@@ -10,7 +10,8 @@ from .data import GIORNI_IT, MARZO_CONTATTI, MARZO_STUDI, MEDICI
 from .logs import logger
 from .messages import (
     CAMBIA_MEDICO_KEYBOARD, COMMANDS_KEYBOARD, MSG_CAMBIA_MEDICO, MSG_DOMANDA_MEDICO, MSG_ERRORE_BIBLIOTECA,
-    MSG_ERRORE_MEDICO, MSG_HINT, MSG_HINT_NUOVO, MSG_ISCRIZIONE, MSG_START, format_biblioteca_message,
+    MSG_ERRORE_MEDICO, MSG_HINT, MSG_HINT_NUOVO, MSG_ISCRIZIONE, MSG_START, MSG_STOP, MSG_STOP_NON_ISCRITTO,
+    format_biblioteca_message,
     format_ecocentro_message, format_medico_message, format_medico_scelto, format_trash_message,
     medico_choice_keyboard
 )
@@ -43,6 +44,19 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         logger.info(f"Aggiunto nuovo sottoscrittore da /start o /help: {chat_id}")
 
     await update.effective_message.reply_text(MSG_START, parse_mode="Markdown", reply_markup=COMMANDS_KEYBOARD)
+
+
+async def stop(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """UX-05: toglie la chat dagli iscritti alla notifica serale. Il medico scelto resta salvato."""
+    chat_id = update.effective_chat.id
+    if chat_id in storage.subscribers:
+        storage.remove_chat_id(chat_id)
+        testo = MSG_STOP
+        logger.info(f"Chat {chat_id} si è disiscritta con /stop")
+    else:
+        testo = MSG_STOP_NON_ISCRITTO
+
+    await update.effective_message.reply_text(testo, parse_mode="Markdown", reply_markup=COMMANDS_KEYBOARD)
 
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
