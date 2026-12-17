@@ -23,7 +23,9 @@ In più, **ogni sera alle 20:00** il bot ti manda un promemoria con i rifiuti da
 
 1. Apri il bot su Telegram e premi **Avvia** (oppure scrivi `/start`).
 2. Al posto della tastiera compaiono i bottoni **/trash**, **/ecocentro**, **/medico** e **/biblioteca**. Premi quello che ti serve.
-3. Da questo momento ricevi anche il promemoria serale delle 20:00.
+3. Da questo momento ricevi anche il promemoria serale delle 20:00. Per non riceverlo più scrivi `/stop`: se poi usi di nuovo un comando, il bot ti riaggiunge.
+
+`/help` mostra di nuovo l'elenco dei comandi. Il bot risponde solo in chat privata: nei gruppi e nei canali ignora comandi e messaggi.
 
 La prima volta che premi **/medico** il bot ti chiede chi è il tuo medico di base (Htet Htet Ne Win o Valentina Marzo) e se lo ricorda per le volte successive. Per cambiarlo, premi **🔄 Cambia medico** sotto la risposta.
 
@@ -165,9 +167,9 @@ python -m unittest discover test -v
 
 I test non si collegano a Telegram né alla rete: le risposte del bot e la pagina del Comune sono simulate, e la data di "oggi" è fissata in ogni test. Un download non simulato fallisce apposta ("rete disattivata nei test"), anche se parte in background. Lavorano in una cartella temporanea, con un `config.json` e un calendario di prova, quindi non toccano `config.json`, `subscribers.json` o `medici_utenti.json` veri.
 
-Coprono la tastiera dei comandi, il messaggio dei rifiuti, le iscrizioni, la notifica serale, gli orari dell'ecocentro (estivi e invernali), il parsing delle pagine del Comune (medico e biblioteca), la cache, i log, la configurazione, l'avvio del bot (`main()` registra comandi e job senza connettersi), tutto il flusso di scelta del medico e la risposta di `/biblioteca`.
+Coprono la tastiera dei comandi, il messaggio dei rifiuti, le iscrizioni e `/stop`, la notifica serale, gli orari dell'ecocentro (estivi e invernali), il parsing delle pagine del Comune (medico e biblioteca), la cache, i log, la configurazione, l'avvio del bot (`main()` registra comandi e job senza connettersi), tutto il flusso di scelta del medico e la risposta di `/biblioteca`, il filtro sulle chat private.
 
-`test_exact_message_texts` confronta **carattere per carattere** il testo di tutti i messaggi del bot in 24 scenari con quelli salvati in `test/snapshots/messaggi.json`, e `test_all_markdown_messages_parse` controlla che Telegram possa interpretarne il Markdown. Se cambi un testo di proposito, rigenera il file e controlla il diff prima del commit:
+`test_exact_message_texts` confronta **carattere per carattere** il testo di tutti i messaggi del bot in 26 scenari con quelli salvati in `test/snapshots/messaggi.json`, e `test_all_markdown_messages_parse` controlla che Telegram possa interpretarne il Markdown. Se cambi un testo di proposito, rigenera il file e controlla il diff prima del commit:
 
 ```bash
 UPDATE_SNAPSHOTS=1 python -m unittest discover test
@@ -237,11 +239,12 @@ rifiutitaino/
 - **Comandi e bottoni**: i bottoni sono una `ReplyKeyboardMarkup` persistente. Quando l'utente preme un bottone, Telegram invia in chat il testo del bottone (`/trash`, ...) come se l'avesse scritto l'utente, e lo gestisce il `CommandHandler` corrispondente.
 - **Solo bottoni**: Telegram non permette ai bot di disattivare il campo di testo, quindi:
   - nel campo di testo compare la scritta "Usa i bottoni qui sotto 👇" (`input_field_placeholder`);
-  - `handle_message`, registrato per ultimo con `filters.ALL`, riceve tutto ciò che non è un comando dei bottoni (testo libero, comandi sconosciuti, foto, messaggi modificati). Cancella il messaggio e risponde con un promemoria;
+  - `handle_message`, registrato per ultimo, riceve tutto ciò che non è un comando gestito (testo libero, comandi sconosciuti, foto, messaggi modificati). Cancella il messaggio e risponde con un promemoria;
   - l'id del promemoria viene salvato in `context.chat_data`, e il promemoria precedente viene cancellato prima di mandarne uno nuovo, così in chat ne resta sempre uno solo. I messaggi della stessa chat che arrivano insieme (per esempio un album di foto) vengono gestiti uno alla volta, con un lock per chat.
+- **Solo chat private**: tutti gli handler di messaggi e comandi hanno il filtro `filters.ChatType.PRIVATE`. In un gruppo in cui fosse amministratore, il bot altrimenti cancellerebbe i messaggi dei membri e iscriverebbe il gruppo alla notifica. Conviene anche disattivare l'aggiunta ai gruppi in BotFather (`/setjoingroups` → Disable).
 - **Flusso**: `trash_bot.py` chiama `app.main()`, che carica configurazione e dati e registra gli handler. Ogni handler (`handlers.py`) prende i dati da `sources.py`/`storage.py`, prepara il testo con `messages.py` e lo invia.
 - **Più utenti insieme**: gli update vengono elaborati in parallelo (`concurrent_updates`), quindi un utente che aspetta la pagina del Comune non blocca gli altri.
-- **Iscrizioni**: ogni chat che usa `/start`, `/trash` o scrive un messaggio viene aggiunta a `subscribers.json` e riceve il promemoria serale. I file JSON vengono scritti in modo atomico (`save_json`), così un'interruzione di corrente non li corrompe.
+- **Iscrizioni**: ogni chat che usa `/start`, `/help`, `/trash` o scrive un messaggio viene aggiunta a `subscribers.json` e riceve il promemoria serale. `/stop` la toglie (il medico scelto resta in `medici_utenti.json`). I file JSON vengono scritti in modo atomico (`save_json`), così un'interruzione di corrente non li corrompe.
 - **Promemoria**: è un job giornaliero della `JobQueue`, all'orario indicato in `config.json` (fuso Europe/Rome). Se Telegram chiede di rallentare (`RetryAfter`) il bot aspetta e riprova; chi ha bloccato il bot viene tolto dagli iscritti. Se il calendario non contiene date dell'anno di domani, nel log compare un avviso.
 - **Errori**: le eccezioni non gestite finiscono nel log del bot grazie a `error_handler`.
 - **Ecocentro**: gli orari sono scritti nel codice (`ECOCENTRO_ORARI` in `data.py`). Se il Comune li cambia, vanno aggiornati lì.
@@ -263,15 +266,16 @@ rifiutitaino/
 - Non si può impedire del tutto di scrivere: è un limite di Telegram. Toccando il campo di testo compare comunque la tastiera del telefono, ma i messaggi scritti vengono cancellati. Scrivere a mano un comando valido (es. `/trash`) funziona come premere il bottone.
 - L'id dell'ultimo promemoria è tenuto in memoria: dopo un riavvio del bot, il promemoria precedente non viene cancellato.
 - Il calendario della raccolta va aggiornato a mano ogni anno. Se manca quello dell'anno nuovo, `/trash` risponde che domani non c'è niente da esporre, la notifica serale non parte e nel log compare solo un avviso.
-- Un utente non può disiscriversi dal promemoria: per ora bisogna togliere la sua chat da `subscribers.json`.
+- Dopo `/stop`, un qualsiasi comando o messaggio reiscrive la chat: il bot non tiene un elenco di chi è uscito.
 
 ### Aggiungere un comando
 
 1. Scrivi il testo della risposta in `messages.py` e la funzione `async def mio_comando(update, context)` in `handlers.py`.
-2. Registrala in `build_application()` (`app.py`) con `application.add_handler(CommandHandler("miocomando", handlers.mio_comando))`, prima del `MessageHandler` finale.
+2. Registrala in `build_application()` (`app.py`) con `application.add_handler(CommandHandler("miocomando", handlers.mio_comando, filters=solo_private))`, prima del `MessageHandler` finale.
 3. Aggiungi `KeyboardButton("/miocomando")` a `COMMANDS_KEYBOARD` in `messages.py`, così compare anche come bottone.
 4. Aggiungilo all'elenco di `MSG_START` in `messages.py`.
 5. Aggiungi uno scenario in `collect_all_scenarios` nei test e rigenera gli snapshot.
+6. Aggiornalo nel menu dei comandi di BotFather (`/setcommands`).
 
 ### Aggiungere un medico
 
