@@ -1235,8 +1235,8 @@ class TestTrashBot(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(logs.logger.handlers), 1)
         application = run_polling.call_args.args[0]
         comandi = sorted(c for h in application.handlers[0] if hasattr(h, "commands") for c in h.commands)
-        self.assertEqual(comandi, ["biblioteca", "ecocentro", "medico", "start", "trash"])
-        self.assertEqual(len(application.handlers[0]), 7)
+        self.assertEqual(comandi, ["biblioteca", "ecocentro", "help", "medico", "start", "trash"])
+        self.assertEqual(len(application.handlers[0]), 8)
         self.assertGreater(application.update_processor.max_concurrent_updates, 1)
         self.assertIn(handlers.error_handler, application.error_handlers)
         job = application.job_queue.get_jobs_by_name("daily_trash_notification")
@@ -1278,10 +1278,11 @@ class TestTrashBot(unittest.IsolatedAsyncioTestCase):
             for modificato in (False, True):
                 self.assertEqual(gestori(Chat.PRIVATE, "/trash", modificato), [handlers.send_trash_exposure])
                 self.assertEqual(gestori(Chat.PRIVATE, "/biblioteca@taino_bot", modificato), [handlers.send_biblioteca_hours])
-                self.assertEqual(gestori(Chat.PRIVATE, "/help", modificato), [handlers.handle_message])
+                self.assertEqual(gestori(Chat.PRIVATE, "/help", modificato), [handlers.start])
+                self.assertEqual(gestori(Chat.PRIVATE, "/sconosciuto", modificato), [handlers.handle_message])
                 self.assertEqual(gestori(Chat.PRIVATE, "ciao", modificato), [handlers.handle_message])
                 for tipo_chat in (Chat.GROUP, Chat.SUPERGROUP, Chat.CHANNEL):
-                    for testo in ("/start", "/trash@taino_bot", "/medico", "ciao"):
+                    for testo in ("/start", "/help", "/trash@taino_bot", "/medico", "ciao"):
                         with self.subTest(chat=tipo_chat, testo=testo, modificato=modificato):
                             self.assertEqual(gestori(tipo_chat, testo, modificato), [])
 

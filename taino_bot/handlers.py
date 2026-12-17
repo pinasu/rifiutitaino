@@ -40,7 +40,7 @@ async def send_trash_exposure(update: Update, context: ContextTypes.DEFAULT_TYPE
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = update.effective_chat.id
     if storage.add_chat_id(chat_id):
-        logger.info(f"Aggiunto nuovo sottoscrittore da /start: {chat_id}")
+        logger.info(f"Aggiunto nuovo sottoscrittore da /start o /help: {chat_id}")
 
     await update.effective_message.reply_text(MSG_START, parse_mode="Markdown", reply_markup=COMMANDS_KEYBOARD)
 

@@ -18,6 +18,8 @@ def build_application(config):
     # predefinito dei CommandHandler: i comandi nei messaggi modificati continuano a funzionare.
     solo_private = filters.UpdateType.MESSAGES & filters.ChatType.PRIVATE
     application.add_handler(CommandHandler('start', handlers.start, filters=solo_private))
+    # UX-04: /help mostra lo stesso elenco di /start (prima veniva cancellato come un messaggio libero)
+    application.add_handler(CommandHandler('help', handlers.start, filters=solo_private))
     application.add_handler(CommandHandler('trash', handlers.send_trash_exposure, filters=solo_private))
     application.add_handler(CommandHandler("ecocentro", handlers.send_ecocentro_openings, filters=solo_private))
     application.add_handler(CommandHandler("medico", handlers.send_medico_hours, filters=solo_private))
