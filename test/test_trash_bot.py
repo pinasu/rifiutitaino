@@ -19,9 +19,10 @@ import unittest
 import urllib.request
 from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
-from telegram.ext import Application
+from telegram import Chat, Message, MessageEntity, Update, User
+from telegram.ext import Application, ExtBot
 
 # Il bot legge config.json e scrive log e file JSON nella cartella corrente:
 # lavoriamo in una cartella temporanea per non toccare i file veri.
@@ -1252,6 +1253,37 @@ class TestTrashBot(unittest.IsolatedAsyncioTestCase):
             prossimo = trigger.get_next_fire_time(None, oggi)
             self.assertEqual((prossimo.hour, prossimo.minute), (20, 0))
             self.assertEqual(prossimo.astimezone(timezone.utc).hour, ora_utc)
+
+    def test_handlers_answer_only_in_private_chats(self):
+        # UX-06: in gruppi e canali nessun handler risponde (niente cancellazioni né iscrizioni)
+        with patch.object(Application, "run_polling", autospec=True) as run_polling:
+            app.main()
+        application = run_polling.call_args.args[0]
+        utente = User(1, "Utente", False)
+
+        def gestori(tipo_chat, testo, modificato=False):
+            chat = Chat(-100 if tipo_chat != Chat.PRIVATE else 42, tipo_chat)
+            entita = [MessageEntity(MessageEntity.BOT_COMMAND, 0, len(testo.split()[0]))] if testo.startswith("/") else None
+            messaggio = Message(1, datetime(2026, 1, 5, 10), chat, from_user=utente, text=testo, entities=entita)
+            messaggio.set_bot(application.bot)
+            if tipo_chat == Chat.CHANNEL:
+                campo = "edited_channel_post" if modificato else "channel_post"
+            else:
+                campo = "edited_message" if modificato else "message"
+            update = Update(1, **{campo: messaggio})
+            # Come nel dispatch: dentro un gruppo di handler viene eseguito solo il primo che accetta l'update
+            return [h.callback for h in application.handlers[0] if h.check_update(update)][:1]
+
+        with patch.object(ExtBot, "username", new_callable=PropertyMock, return_value="taino_bot"):
+            for modificato in (False, True):
+                self.assertEqual(gestori(Chat.PRIVATE, "/trash", modificato), [handlers.send_trash_exposure])
+                self.assertEqual(gestori(Chat.PRIVATE, "/biblioteca@taino_bot", modificato), [handlers.send_biblioteca_hours])
+                self.assertEqual(gestori(Chat.PRIVATE, "/help", modificato), [handlers.handle_message])
+                self.assertEqual(gestori(Chat.PRIVATE, "ciao", modificato), [handlers.handle_message])
+                for tipo_chat in (Chat.GROUP, Chat.SUPERGROUP, Chat.CHANNEL):
+                    for testo in ("/start", "/trash@taino_bot", "/medico", "ciao"):
+                        with self.subTest(chat=tipo_chat, testo=testo, modificato=modificato):
+                            self.assertEqual(gestori(tipo_chat, testo, modificato), [])
 
     # --- Testi esatti di tutti i messaggi ---
 
